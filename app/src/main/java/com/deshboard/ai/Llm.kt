@@ -33,8 +33,19 @@ object Llm {
     /** Only one of load / unload / generate touches the native engine at a time (prevents crash on unload while replying). */
     private val gate = Mutex()
 
+    /** "-gpu" .litertlm files carry only a GPU text decoder (no tf_lite_prefill_decode) and cannot run on the CPU backend. */
+    private fun gpuOnly(file: File): Boolean = try {
+        val buf = ByteArray(131072)
+        val n = file.inputStream().use { it.read(buf) }
+        val head = String(buf, 0, maxOf(n, 0), Charsets.ISO_8859_1)
+        "tf_lite_artisan_text_decoder" in head && "tf_lite_prefill_decode" !in head
+    } catch (_: Throwable) {
+        false
+    }
+
     suspend fun load(ctx: Context, module: ModuleInfo, file: File) {
         if (!file.exists()) throw IllegalStateException("Model file nahi mili: ${file.name}")
+        val gpu = gpuOnly(file)
         loadingId = module.id
         try {
             gate.withLock {
@@ -43,7 +54,7 @@ object Llm {
                 val e = Engine(
                     EngineConfig(
                         modelPath = file.absolutePath,
-                        backend = Backend.CPU(),
+                        backend = if (gpu) Backend.GPU() else Backend.CPU(),
                         cacheDir = ctx.cacheDir.absolutePath
                     )
                 )
@@ -54,6 +65,12 @@ object Llm {
             loadedId = module.id
         } catch (t: Throwable) {
             loadedId = null
+            if (gpu && t !is CancellationException) {
+                throw IllegalStateException(
+                    "GPU model hai (-gpu). " + (t.message ?: t.javaClass.simpleName) +
+                        "\n\nAgar GPU par nahi chala to CPU wala model import karo: gemma-4-E2B-it.litertlm (bina -gpu).", t
+                )
+            }
             throw t
         } finally {
             loadingId = null
