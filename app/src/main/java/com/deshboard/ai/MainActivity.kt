@@ -1,10 +1,21 @@
 package com.deshboard.ai
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -18,11 +29,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -34,9 +47,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -46,7 +59,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.AccessTime
@@ -56,85 +71,131 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.TextFields
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Divider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private object Dsh {
-    val bg = Color(0xFFFDFBF8)
-    val orange = Color(0xFFF07C4A)
-    val button = Color(0xFFF2702A)
-    val buttonEnd = Color(0xFFF86E22)
-    val userBubble = Color(0xFFFDEDDC)
-    val white = Color(0xFFFFFFFF)
-    val card = Color(0xFFFEFBF8)
-    val text = Color(0xFF000004)
-    val secondary = Color(0xFF514D4E)
-    val hint = Color(0xFF79787F)
-    val border = Color(0xFFD2CECD)
-    val divider = Color(0xFFECECEB)
-    val green = Color(0xFF46CE9D)
-    val greenBg = Color(0xFFE7F5E8)
-    val greenText = Color(0xFF005310)
-    val softOrange = Color(0xFFFEF0E7)
-    val sidebarSelected = Color(0xFFFEEFE8)
-    val warning = Color(0xFFFEF1E8)
-    val warningText = Color(0xFF7D1A00)
-    val deleteBg = Color(0xFFFEE6E4)
-    val deleteText = Color(0xFFEB0403)
+    var dark = false
+    var fontScale = 1f
+    private fun c(l: Long, d: Long) = Color(if (dark) d else l)
+
+    val bg get() = c(0xFFFDFBF8, 0xFF14110F)
+    val orange get() = c(0xFFF07C4A, 0xFFF08A5C)
+    val button get() = c(0xFFF2702A, 0xFFF2702A)
+    val buttonEnd get() = c(0xFFF86E22, 0xFFF86E22)
+    val userBubble get() = c(0xFFFDEDDC, 0xFF4A2E1C)
+    val white get() = c(0xFFFFFFFF, 0xFF211D1A)
+    val card get() = c(0xFFFEFBF8, 0xFF1E1A18)
+    val text get() = c(0xFF000004, 0xFFF3EEEA)
+    val secondary get() = c(0xFF514D4E, 0xFFC9C2BD)
+    val hint get() = c(0xFF79787F, 0xFF9A938E)
+    val border get() = c(0xFFD2CECD, 0xFF4A4440)
+    val divider get() = c(0xFFECECEB, 0xFF2E2927)
+    val green get() = c(0xFF46CE9D, 0xFF46CE9D)
+    val greenBg get() = c(0xFFE7F5E8, 0xFF1F3A25)
+    val greenText get() = c(0xFF005310, 0xFF8FE3A0)
+    val softOrange get() = c(0xFFFEF0E7, 0xFF3A2519)
+    val sidebarSelected get() = c(0xFFFEEFE8, 0xFF3A2519)
+    val warning get() = c(0xFFFEF1E8, 0xFF3A2519)
+    val warningText get() = c(0xFF7D1A00, 0xFFFFB59B)
+    val deleteBg get() = c(0xFFFEE6E4, 0xFF4A1F1C)
+    val deleteText get() = c(0xFFEB0403, 0xFFFF8A80)
+    val mint get() = c(0xFFEAF4E7, 0xFF1F3A2A)
+    val mintText get() = c(0xFF315F3E, 0xFF9AD7AC)
+    val accentText get() = c(0xFFB54F25, 0xFFFF9A6E)
+    val altBg get() = c(0xFFF6F4F1, 0xFF26211E)
 }
 
-private enum class Page { Home, Chat, Modules, Settings, ModuleDetail }
+private enum class Page { Home, Chat, Modules, Settings, ModuleDetail, History }
 private enum class ModuleFilter { All, Loaded, NotLoaded }
 
-private data class AiModule(
-    val id: String,
-    val name: String,
-    val size: String,
-    val image: Int,
-    val loaded: Boolean,
-    val type: String = "GGUF",
-    val location: String = "Device storage",
-    val lastUsed: String = "Abhi"
+private sealed interface Dlg {
+    data class DeleteModule(val id: String) : Dlg
+    data class DeleteChat(val id: String) : Dlg
+    data class Info(val title: String, val body: String) : Dlg
+    object ClearHistory : Dlg
+    object About : Dlg
+    object EditName : Dlg
+    object PickDefault : Dlg
+    object Prompts : Dlg
+}
+
+private val builtInPrompts = listOf(
+    "Mere liye ek simple study plan banao.",
+    "Is text ko chhote points mein summarize karo:",
+    "Ek professional email draft karo.",
+    "Mujhe 5 mini app ideas do.",
+    "Is code ka error samjhao aur fix batao:"
 )
 
-private data class ChatMessage(val text: String, val fromUser: Boolean, val time: String = "9:41 AM")
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+private fun moduleIcon(name: String): Int {
+    val n = name.lowercase()
+    return when {
+        "gemma" in n -> R.drawable.mod_gemma
+        "phi" in n -> R.drawable.mod_phi
+        "llama" in n -> R.drawable.mod_llama
+        else -> R.drawable.logo_robot
+    }
+}
+
+private fun systemPrompt(hinglish: Boolean): String =
+    if (hinglish) {
+        "You are Deshboard AI, a private assistant running fully on the user's phone. " +
+            "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise."
+    } else {
+        "You are Deshboard AI, a private assistant running fully on the user's phone. " +
+            "Reply in the same language the user writes in. Be clear, friendly and concise."
+    }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        window.decorView.systemUiVisibility =
-            (window.decorView.systemUiVisibility or android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+        enableEdgeToEdge()
         setContent {
             MaterialTheme {
                 DeshboardApp()
@@ -146,188 +207,780 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DeshboardApp() {
     val context = LocalContext.current
+    val appCtx = context.applicationContext
+    val store = remember { Store(appCtx) }
+    val scope = rememberCoroutineScope()
+
+    var themeName by remember { mutableStateOf(store.str("theme", "System")) }
+    var fontSizeName by remember { mutableStateOf(store.str("font", "Medium")) }
+    var hinglish by remember { mutableStateOf(store.bool("hinglish", true)) }
+    var streaming by remember { mutableStateOf(store.bool("streaming", true)) }
+    var userName by remember { mutableStateOf(store.str("name", "Shahnawaz")) }
+    var defaultModuleId by remember { mutableStateOf(store.str("defaultModule", "")) }
+
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (themeName) {
+        "Dark" -> true
+        "Light" -> false
+        else -> systemDark
+    }
+    Dsh.dark = dark
+    Dsh.fontScale = when (fontSizeName) {
+        "Small" -> 0.88f
+        "Large" -> 1.15f
+        else -> 1f
+    }
+    val view = LocalView.current
+    SideEffect {
+        val window = view.context.findActivity()?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
+
     var page by remember { mutableStateOf(Page.Home) }
+    val backStack = remember { mutableStateListOf<Page>() }
     var drawerOpen by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(ModuleFilter.All) }
-    var selectedModuleId by remember { mutableStateOf("gemma") }
-    var dialog by remember { mutableStateOf<String?>(null) }
-    var hinglish by remember { mutableStateOf(true) }
-    var streaming by remember { mutableStateOf(true) }
-    var themeName by remember { mutableStateOf("System") }
-    var fontSizeName by remember { mutableStateOf("Medium") }
-    var defaultModule by remember { mutableStateOf("Gemma 2B") }
+    var selectedModuleId by remember { mutableStateOf("") }
+    var dialog by remember { mutableStateOf<Dlg?>(null) }
+    var lastBack by remember { mutableStateOf(0L) }
+
+    val modules: SnapshotStateList<ModuleInfo> = remember {
+        mutableStateListOf<ModuleInfo>().also { it.addAll(store.loadModules()) }
+    }
+    val chats: SnapshotStateList<Chat> = remember {
+        mutableStateListOf<Chat>().also { list -> list.addAll(store.loadChats().sortedByDescending { it.updated }) }
+    }
+    val savedPrompts: SnapshotStateList<String> = remember {
+        mutableStateListOf<String>().also { it.addAll(store.loadPrompts()) }
+    }
+    val messages: SnapshotStateList<Msg> = remember { mutableStateListOf() }
+    var currentChatId by remember { mutableStateOf(newId()) }
     var draft by remember { mutableStateOf("") }
-    val modules: SnapshotStateList<AiModule> = remember {
-        mutableStateListOf(
-            AiModule("gemma", "Gemma 2B", "1.4 GB", R.drawable.mod_gemma, true),
-            AiModule("phi", "Phi 3 Mini", "2.2 GB", R.drawable.mod_phi, false),
-            AiModule("llama", "Llama 3.2 1B", "1.1 GB", R.drawable.mod_llama, false)
-        )
-    }
-    val messages = remember {
-        mutableStateListOf(
-            ChatMessage("Mere APK ka dashboard kaisa hona chahiye?", true),
-            ChatMessage("Simple, clean aur fast rakho. Pehle Naya Chat, Modules aur Settings ko clear cards mein dikhao.", false)
-        )
-    }
-    val currentModule = modules.firstOrNull { it.id == selectedModuleId } ?: modules.firstOrNull()
+    var attachName by remember { mutableStateOf<String?>(null) }
+    var attachText by remember { mutableStateOf<String?>(null) }
+    var generating by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    var genJob by remember { mutableStateOf<Job?>(null) }
+    var chatSearchOpen by remember { mutableStateOf(false) }
+    var chatQuery by remember { mutableStateOf("") }
+    var historyQuery by remember { mutableStateOf("") }
+    var importProgress by remember { mutableStateOf<Float?>(null) }
+    var importName by remember { mutableStateOf("") }
+    var importJob by remember { mutableStateOf<Job?>(null) }
+
+    val loadedId = Llm.loadedId
+    val loadingId = Llm.loadingId
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-    fun updateModule(id: String, change: (AiModule) -> AiModule) {
-        val index = modules.indexOfFirst { it.id == id }
-        if (index >= 0) modules[index] = change(modules[index])
+    fun go(p: Page) {
+        if (p == page) return
+        backStack.add(page)
+        page = p
     }
-    fun openChat() {
-        page = Page.Chat
+    fun tab(p: Page) {
+        backStack.clear()
+        if (p != Page.Home) backStack.add(Page.Home)
+        page = p
+    }
+    fun activeModule(): ModuleInfo? =
+        modules.firstOrNull { it.id == loadedId }
+            ?: modules.firstOrNull { it.id == defaultModuleId }
+            ?: modules.firstOrNull()
+
+    fun persistModules() {
+        val snapshot = modules.toList()
+        scope.launch(Dispatchers.IO) { store.saveModules(snapshot) }
+    }
+    fun persistChat() {
+        if (messages.isEmpty()) return
+        val msgs = messages.toList()
+        val title = msgs.firstOrNull { it.fromUser }?.text?.lines()?.lastOrNull { it.isNotBlank() }?.trim()?.take(42) ?: "Naya Chat"
+        val chat = Chat(currentChatId, title, nowMs(), msgs)
+        val index = chats.indexOfFirst { it.id == currentChatId }
+        if (index >= 0) chats.removeAt(index)
+        chats.add(0, chat)
+        val snapshot = chats.toList()
+        scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
+    }
+    fun stopGeneration() {
+        genJob?.cancel()
+    }
+    fun newChat() {
+        stopGeneration()
+        if (messages.isNotEmpty()) {
+            currentChatId = newId()
+            messages.clear()
+        }
+        draft = ""
+        attachName = null
+        attachText = null
+        chatSearchOpen = false
+        chatQuery = ""
+    }
+    fun openChat(id: String) {
+        val chat = chats.firstOrNull { it.id == id } ?: return
+        stopGeneration()
+        currentChatId = chat.id
+        messages.clear()
+        messages.addAll(chat.msgs)
+        draft = ""
+        chatSearchOpen = false
+        chatQuery = ""
         drawerOpen = false
+        go(Page.Chat)
+    }
+    fun openNewChat() {
+        newChat()
+        drawerOpen = false
+        go(Page.Chat)
+    }
+    fun deleteChat(id: String) {
+        chats.removeAll { it.id == id }
+        val snapshot = chats.toList()
+        scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
+        if (id == currentChatId) {
+            stopGeneration()
+            currentChatId = newId()
+            messages.clear()
+        }
+    }
+    fun setReply(id: String, text: String) {
+        val index = messages.indexOfLast { it.id == id }
+        if (index >= 0) messages[index] = messages[index].copy(text = text)
+    }
+    fun touchModule(id: String) {
+        val index = modules.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            modules[index] = modules[index].copy(lastUsed = nowMs())
+            persistModules()
+        }
+    }
+    fun loadModule(m: ModuleInfo) {
+        if (Llm.loadingId != null) {
+            toast("Ek module load ho raha hai, thoda ruko")
+            return
+        }
+        if (generating) stopGeneration()
+        scope.launch {
+            try {
+                Llm.load(appCtx, m, File(store.modulesDir, m.fileName))
+                toast("${m.name} load ho gaya")
+            } catch (t: Throwable) {
+                dialog = Dlg.Info(
+                    "Module load nahi hua",
+                    (t.message ?: t.javaClass.simpleName) +
+                        "\n\nDhyan rakho: sirf .litertlm model chalte hain aur RAM kaafi honi chahiye."
+                )
+            }
+        }
+    }
+    fun unloadModule() {
+        if (generating) stopGeneration()
+        Llm.unload()
+    }
+    fun deleteModule(id: String) {
+        val m = modules.firstOrNull { it.id == id } ?: return
+        if (Llm.loadedId == id) unloadModule()
+        modules.removeAll { it.id == id }
+        if (defaultModuleId == id) {
+            defaultModuleId = ""
+            store.putStr("defaultModule", "")
+        }
+        persistModules()
+        scope.launch(Dispatchers.IO) { File(store.modulesDir, m.fileName).delete() }
+        if (page == Page.ModuleDetail) {
+            if (backStack.isNotEmpty()) page = backStack.removeAt(backStack.size - 1) else page = Page.Modules
+        }
+    }
+
+    fun startGeneration(prompt: String, history: List<Msg>) {
+        val module = activeModule() ?: return
+        generating = true
+        val replyId = newId()
+        messages.add(Msg(replyId, "", false, nowMs()))
+        val pairs = history.map { it.fromUser to it.text }
+        val system = systemPrompt(hinglish)
+        val stream = streaming
+        genJob = scope.launch {
+            val acc = StringBuilder()
+            try {
+                if (Llm.loadedId != module.id) {
+                    statusText = "${module.name} load ho raha hai…"
+                    Llm.load(appCtx, module, File(store.modulesDir, module.fileName))
+                }
+                statusText = ""
+                touchModule(module.id)
+                Llm.generate(pairs, prompt, system) { piece ->
+                    acc.append(piece)
+                    if (stream) setReply(replyId, acc.toString())
+                }
+                setReply(replyId, acc.toString().ifBlank { "(Model ne khaali jawab diya.)" })
+            } catch (e: CancellationException) {
+                if (acc.isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, acc.toString())
+            } catch (t: Throwable) {
+                setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
+            } finally {
+                statusText = ""
+                generating = false
+                persistChat()
+            }
+        }
     }
     fun sendMessage() {
+        if (generating) return
         val clean = draft.trim()
-        if (clean.isNotEmpty()) {
-            messages.add(ChatMessage(clean, true))
-            messages.add(ChatMessage("UI prototype ready hai. Real on-device AI runtime abhi connect nahi hua hai.", false))
-            draft = ""
+        if (clean.isEmpty() && attachText == null) return
+        if (activeModule() == null) {
+            dialog = Dlg.Info(
+                "Koi module nahi hai",
+                "Chat karne ke liye pehle Modules mein jaakar ek .litertlm model import karo (jaise Gemma 3 1B). Model HuggingFace ke litert-community se mil jata hai."
+            )
+            return
         }
+        val question = clean.ifEmpty { "Is file ko summarize karo." }
+        val shown = buildString {
+            attachName?.let { append("📎 ").append(it).append('\n') }
+            append(question)
+        }
+        val prompt = if (attachText != null) {
+            "File \"${attachName}\" ka content:\n```\n${attachText}\n```\n\n$question"
+        } else question
+        val history = messages.toList()
+        messages.add(Msg(newId(), shown, true, nowMs()))
+        draft = ""
+        attachName = null
+        attachText = null
+        persistChat()
+        startGeneration(prompt, history)
+    }
+    fun regenerate() {
+        if (generating) return
+        val lastUser = messages.indexOfLast { it.fromUser }
+        if (lastUser < 0) return
+        if (activeModule() == null) return
+        while (messages.size - 1 > lastUser) messages.removeAt(messages.size - 1)
+        val prompt = messages[lastUser].text.lines().filterNot { it.startsWith("📎 ") }.joinToString("\n").trim()
+        startGeneration(prompt, messages.take(lastUser))
+    }
+    fun shareChat() {
+        val text = messages.joinToString("\n\n") { (if (it.fromUser) "Aap: " else "AI: ") + it.text }
+        if (text.isBlank()) {
+            toast("Chat khaali hai")
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(send, "Chat share karo"))
+    }
+    fun savePromptFromDraft() {
+        val text = draft.trim()
+        if (text.isEmpty()) {
+            toast("Pehle message box mein prompt likho")
+            return
+        }
+        if (text !in savedPrompts) {
+            savedPrompts.add(0, text)
+            store.savePrompts(savedPrompts.toList())
+        }
+        toast("Prompt save ho gaya")
     }
 
-    BackHandler(enabled = drawerOpen || page == Page.ModuleDetail || page == Page.Chat) {
-        when {
-            drawerOpen -> drawerOpen = false
-            page == Page.ModuleDetail -> page = Page.Modules
-            page == Page.Chat -> page = Page.Home
-        }
-    }
-
-    Box(Modifier.fillMaxSize().background(Dsh.bg).statusBarsPadding()) {
-        Column(Modifier.fillMaxSize()) {
-            when (page) {
-                Page.Home -> HomeScreen(
-                    onMenu = { drawerOpen = true },
-                    onSearch = { toast("Search UI prototype") },
-                    onNewChat = ::openChat,
-                    onModules = { page = Page.Modules },
-                    onRecent = ::openChat,
-                    onTab = { page = it }
-                )
-                Page.Chat -> ChatScreen(
-                    module = currentModule?.name ?: defaultModule,
-                    draft = draft,
-                    onDraft = { draft = it },
-                    messages = messages,
-                    onMenu = { drawerOpen = true },
-                    onSend = ::sendMessage,
-                    onBack = { page = Page.Home },
-                    onToast = ::toast
-                )
-                Page.Modules -> ModulesScreen(
-                    modules = modules,
-                    filter = filter,
-                    onFilter = { filter = it },
-                    onImport = { toast("Module import UI ready; model runtime integration pending") },
-                    onSelect = { selectedModuleId = it; page = Page.ModuleDetail },
-                    onLoad = { module -> updateModule(module.id) { it.copy(loaded = !it.loaded) } },
-                    onDelete = { dialog = it },
-                    onTab = { page = it }
-                )
-                Page.ModuleDetail -> currentModule?.let { module ->
-                    ModuleDetailScreen(
-                        module = module,
-                        onBack = { page = Page.Modules },
-                        onUnload = { updateModule(module.id) { it.copy(loaded = !it.loaded) } },
-                        onDelete = { dialog = module.id },
-                        onCancel = { page = Page.Modules },
-                        onToast = ::toast
-                    )
+    fun importModule(uri: Uri) {
+        importJob = scope.launch {
+            var target: File? = null
+            try {
+                val (name, size) = withContext(Dispatchers.IO) {
+                    var n = uri.lastPathSegment?.substringAfterLast('/') ?: "model.litertlm"
+                    var s = 0L
+                    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val si = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (ni >= 0) n = c.getString(ni) ?: n
+                            if (si >= 0) s = c.getLong(si)
+                        }
+                    }
+                    n to s
                 }
-                Page.Settings -> SettingsScreen(
-                    defaultModule = defaultModule,
-                    onDefaultModule = {
-                        val names = modules.map { it.name }
-                        defaultModule = names[(names.indexOf(defaultModule) + 1).mod(names.size)]
-                    },
-                    hinglish = hinglish,
-                    onHinglish = { hinglish = it },
-                    streaming = streaming,
-                    onStreaming = { streaming = it },
-                    fontSizeName = fontSizeName,
-                    onFontSize = { fontSizeName = when (fontSizeName) { "Small" -> "Medium"; "Medium" -> "Large"; else -> "Small" } },
-                    themeName = themeName,
-                    onTheme = { themeName = when (themeName) { "System" -> "Light"; "Light" -> "Dark"; else -> "System" } },
-                    onImported = { page = Page.Modules },
-                    onClearHistory = { dialog = "clear-history" },
-                    onTab = { page = it },
-                    onAbout = { dialog = "about" }
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = drawerOpen,
-            modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(130))
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { drawerOpen = false })
-                AnimatedVisibility(
-                    visible = drawerOpen,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                    enter = slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(240)),
-                    exit = slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(190))
-                ) {
-                    DrawerSheet(
-                        onSelect = { target ->
-                            drawerOpen = false
-                            when (target) {
-                                "chat" -> page = Page.Chat
-                                "modules" -> page = Page.Modules
-                                "settings" -> page = Page.Settings
-                                "home" -> page = Page.Home
-                                else -> toast("${target} — UI prototype")
+                if (!name.endsWith(".litertlm", ignoreCase = true)) {
+                    dialog = Dlg.Info(
+                        "Yeh format support nahi hai",
+                        "\"$name\" ek .litertlm file nahi hai. Real on-device runtime (LiteRT-LM) sirf .litertlm models chalata hai. HuggingFace par litert-community se Gemma / Qwen ke .litertlm models download karke import karo."
+                    )
+                    return@launch
+                }
+                if (modules.any { it.fileName == name }) {
+                    dialog = Dlg.Info("Pehle se import hai", "\"$name\" already Modules mein hai.")
+                    return@launch
+                }
+                if (size > 0 && store.modulesDir.usableSpace < size + (200L shl 20)) {
+                    dialog = Dlg.Info("Storage kam hai", "Is model ke liye ${fmtSize(size)} + thodi extra jagah chahiye. Phone storage khaali karo.")
+                    return@launch
+                }
+                importName = name
+                importProgress = 0f
+                val out = File(store.modulesDir, name)
+                target = out
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)!!.use { input ->
+                        out.outputStream().use { output ->
+                            val buf = ByteArray(1 shl 20)
+                            var copied = 0L
+                            var lastReport = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                copied += n
+                                if (size > 0 && copied - lastReport > (4L shl 20)) {
+                                    lastReport = copied
+                                    importProgress = (copied.toFloat() / size).coerceIn(0f, 1f)
+                                }
+                                ensureActive()
                             }
                         }
-                    )
+                    }
+                }
+                val module = ModuleInfo(newId(), name.substringBeforeLast('.'), name, out.length(), nowMs())
+                modules.add(module)
+                persistModules()
+                if (defaultModuleId.isEmpty()) {
+                    defaultModuleId = module.id
+                    store.putStr("defaultModule", module.id)
+                }
+                toast("Module import ho gaya")
+            } catch (e: CancellationException) {
+                target?.delete()
+                toast("Import cancel kiya")
+            } catch (t: Throwable) {
+                target?.delete()
+                dialog = Dlg.Info("Import fail hua", t.message ?: t.javaClass.simpleName)
+            } finally {
+                importProgress = null
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importModule(uri)
+    }
+    val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        var n = "file.txt"
+                        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (ni >= 0) n = c.getString(ni) ?: n
+                            }
+                        }
+                        val textual = (context.contentResolver.getType(uri) ?: "").startsWith("text/") ||
+                            n.substringAfterLast('.', "").lowercase() in setOf("txt", "md", "csv", "json", "log", "kt", "py", "java", "js", "html", "xml", "yml", "yaml", "sh")
+                        if (!textual) null else {
+                            val body = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { r ->
+                                val buf = CharArray(12000)
+                                val len = r.read(buf)
+                                if (len > 0) String(buf, 0, len) else ""
+                            }
+                            n to body
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (result == null) toast("Abhi sirf text files attach ho sakti hain") else {
+                    attachName = result.first
+                    attachText = result.second
+                }
+            }
+        }
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val spoken = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (r.resultCode == Activity.RESULT_OK && !spoken.isNullOrBlank()) draft = (draft + " " + spoken).trim()
+    }
+    fun startMic() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bolo…")
+        }
+        try {
+            micLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            toast("Is phone par voice input available nahi hai")
+        }
+    }
+
+    BackHandler(enabled = dialog == null) {
+        when {
+            drawerOpen -> drawerOpen = false
+            page == Page.Chat && chatSearchOpen -> {
+                chatSearchOpen = false
+                chatQuery = ""
+            }
+            backStack.isNotEmpty() -> page = backStack.removeAt(backStack.size - 1)
+            page != Page.Home -> page = Page.Home
+            else -> {
+                val t = System.currentTimeMillis()
+                if (t - lastBack < 2000) {
+                    context.findActivity()?.finish()
+                } else {
+                    lastBack = t
+                    toast("Bahar jaane ke liye dobara back dabao")
                 }
             }
         }
     }
 
-    val deleteId = dialog?.takeIf { it != "clear-history" && it != "about" }
-    if (deleteId != null) {
-        val target = modules.firstOrNull { it.id == deleteId }
-        AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text("Delete module?") },
-            text = { Text("${target?.name ?: "This module"} ko device se remove karna hai? Yeh demo action hai.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val index = modules.indexOfFirst { it.id == deleteId }
-                    if (index >= 0 && modules.size > 1) modules.removeAt(index)
-                    selectedModuleId = modules.firstOrNull()?.id ?: ""
-                    dialog = null
-                    page = Page.Modules
-                }) { Text("Delete", color = Dsh.deleteText) }
-            },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } }
-        )
-    } else if (dialog == "clear-history") {
-        AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text("Clear chat history?") },
-            text = { Text("Demo conversation clear ho jayegi. Is prototype mein data device par save nahi hota.") },
-            confirmButton = {
-                TextButton(onClick = { messages.clear(); dialog = null; toast("Chat history cleared") }) { Text("Clear", color = Dsh.deleteText) }
-            },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } }
-        )
-    } else if (dialog == "about") {
-        AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text("Deshboard AI") },
-            text = { Text("Private, on-device AI dashboard ka UI prototype. Version 0.1.0") },
-            confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } }
-        )
+    val current = modules.firstOrNull { it.id == selectedModuleId }
+    val active = activeModule()
+    val moduleChip = when {
+        loadedId != null -> "${modules.firstOrNull { it.id == loadedId }?.name ?: "Module"} ready"
+        modules.isEmpty() -> "Module import karo"
+        else -> "${modules.size} module${if (modules.size == 1) "" else "s"} available"
     }
+
+    key(dark, fontSizeName) {
+        Box(Modifier.fillMaxSize().background(Dsh.bg).statusBarsPadding()) {
+            Column(Modifier.fillMaxSize()) {
+                when (page) {
+                    Page.Home -> HomeScreen(
+                        onMenu = { drawerOpen = true },
+                        onSearch = { go(Page.History) },
+                        onNewChat = ::openNewChat,
+                        onModules = { tab(Page.Modules) },
+                        onRecent = { go(Page.History) },
+                        onQuickPrompt = { dialog = Dlg.Prompts },
+                        onTab = { tab(it) },
+                        moduleChip = moduleChip,
+                        defaultName = active?.name ?: "Modules"
+                    )
+                    Page.Chat -> ChatScreen(
+                        moduleName = active?.name ?: "Koi module nahi",
+                        moduleState = when {
+                            loadingId != null -> "Loading…"
+                            loadedId != null -> "Loaded"
+                            else -> "Not loaded"
+                        },
+                        moduleLoaded = loadedId != null,
+                        status = statusText,
+                        draft = draft,
+                        onDraft = { draft = it },
+                        messages = messages,
+                        generating = generating,
+                        attachName = attachName,
+                        onClearAttach = { attachName = null; attachText = null },
+                        searchOpen = chatSearchOpen,
+                        query = chatQuery,
+                        onQuery = { chatQuery = it },
+                        onSearch = { chatSearchOpen = !chatSearchOpen; if (!chatSearchOpen) chatQuery = "" },
+                        onMenu = { drawerOpen = true },
+                        onSend = ::sendMessage,
+                        onStop = ::stopGeneration,
+                        onRegenerate = ::regenerate,
+                        onAttach = { attachLauncher.launch(arrayOf("text/*", "application/json", "application/xml", "application/octet-stream")) },
+                        onMic = ::startMic,
+                        onNewChat = ::newChat,
+                        onShare = ::shareChat,
+                        onSavePrompt = ::savePromptFromDraft,
+                        onDeleteChat = { dialog = Dlg.DeleteChat(currentChatId) },
+                        onToast = ::toast
+                    )
+                    Page.History -> HistoryScreen(
+                        chats = chats,
+                        query = historyQuery,
+                        onQuery = { historyQuery = it },
+                        onBack = {
+                            if (backStack.isNotEmpty()) page = backStack.removeAt(backStack.size - 1) else page = Page.Home
+                        },
+                        onOpen = ::openChat,
+                        onDelete = { dialog = Dlg.DeleteChat(it) }
+                    )
+                    Page.Modules -> ModulesScreen(
+                        modules = modules,
+                        loadedId = loadedId,
+                        loadingId = loadingId,
+                        filter = filter,
+                        onFilter = { filter = it },
+                        onImport = { importLauncher.launch(arrayOf("*/*")) },
+                        onSelect = { selectedModuleId = it; go(Page.ModuleDetail) },
+                        onLoad = ::loadModule,
+                        onUnload = { unloadModule() },
+                        onDelete = { dialog = Dlg.DeleteModule(it) },
+                        onTab = { tab(it) }
+                    )
+                    Page.ModuleDetail -> if (current != null) {
+                        ModuleDetailScreen(
+                            module = current,
+                            loaded = loadedId == current.id,
+                            loading = loadingId == current.id,
+                            onBack = {
+                                if (backStack.isNotEmpty()) page = backStack.removeAt(backStack.size - 1) else page = Page.Modules
+                            },
+                            onToggle = { if (loadedId == current.id) unloadModule() else loadModule(current) },
+                            onDelete = { dialog = Dlg.DeleteModule(current.id) },
+                            onCancel = {
+                                if (backStack.isNotEmpty()) page = backStack.removeAt(backStack.size - 1) else page = Page.Modules
+                            }
+                        )
+                    } else {
+                        LaunchedEffect(Unit) { page = Page.Modules }
+                    }
+                    Page.Settings -> SettingsScreen(
+                        userName = userName,
+                        onName = { dialog = Dlg.EditName },
+                        defaultModule = modules.firstOrNull { it.id == defaultModuleId }?.name ?: "Auto",
+                        onDefaultModule = {
+                            if (modules.isEmpty()) toast("Pehle ek module import karo") else dialog = Dlg.PickDefault
+                        },
+                        hinglish = hinglish,
+                        onHinglish = { hinglish = it; store.putBool("hinglish", it) },
+                        streaming = streaming,
+                        onStreaming = { streaming = it; store.putBool("streaming", it) },
+                        fontSizeName = fontSizeName,
+                        onFontSize = {
+                            fontSizeName = when (fontSizeName) { "Small" -> "Medium"; "Medium" -> "Large"; else -> "Small" }
+                            store.putStr("font", fontSizeName)
+                        },
+                        themeName = themeName,
+                        onTheme = {
+                            themeName = when (themeName) { "System" -> "Light"; "Light" -> "Dark"; else -> "System" }
+                            store.putStr("theme", themeName)
+                        },
+                        onImported = { tab(Page.Modules) },
+                        onClearHistory = { dialog = Dlg.ClearHistory },
+                        onTab = { tab(it) },
+                        onAbout = { dialog = Dlg.About }
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = drawerOpen,
+                modifier = Modifier.fillMaxSize(),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(130))
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { drawerOpen = false })
+                    AnimatedVisibility(
+                        visible = drawerOpen,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        enter = slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(240)),
+                        exit = slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(190))
+                    ) {
+                        DrawerSheet(
+                            userName = userName,
+                            recents = chats.take(3),
+                            onOpenChat = ::openChat,
+                            onSelect = { target ->
+                                drawerOpen = false
+                                when (target) {
+                                    "chat" -> openNewChat()
+                                    "recent chats" -> go(Page.History)
+                                    "saved prompts" -> dialog = Dlg.Prompts
+                                    "modules" -> tab(Page.Modules)
+                                    "settings" -> tab(Page.Settings)
+                                    "home" -> tab(Page.Home)
+                                    "help & about" -> dialog = Dlg.About
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            when (val d = dialog) {
+                null -> {}
+                is Dlg.DeleteModule -> {
+                    val target = modules.firstOrNull { it.id == d.id }
+                    DshDialog(
+                        title = "Module delete karna hai?",
+                        onDismiss = { dialog = null },
+                        confirm = {
+                            TextButton(onClick = { deleteModule(d.id); dialog = null }) { Text("Delete", color = Dsh.deleteText) }
+                        },
+                        dismiss = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Dsh.secondary) } }
+                    ) { Text("${target?.name ?: "Yeh module"} phone se hamesha ke liye hat jayega. Dobara use karne ke liye import karna padega.") }
+                }
+                is Dlg.DeleteChat -> DshDialog(
+                    title = "Chat delete karni hai?",
+                    onDismiss = { dialog = null },
+                    confirm = {
+                        TextButton(onClick = { deleteChat(d.id); dialog = null }) { Text("Delete", color = Dsh.deleteText) }
+                    },
+                    dismiss = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Dsh.secondary) } }
+                ) { Text("Yeh chat hamesha ke liye hat jayegi.") }
+                Dlg.ClearHistory -> DshDialog(
+                    title = "Saari chat history clear karni hai?",
+                    onDismiss = { dialog = null },
+                    confirm = {
+                        TextButton(onClick = {
+                            stopGeneration()
+                            chats.clear()
+                            messages.clear()
+                            currentChatId = newId()
+                            scope.launch(Dispatchers.IO) { store.saveChats(emptyList()) }
+                            dialog = null
+                            toast("Chat history clear ho gayi")
+                        }) { Text("Clear", color = Dsh.deleteText) }
+                    },
+                    dismiss = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Dsh.secondary) } }
+                ) { Text("Saari saved chats phone se hat jayengi.") }
+                Dlg.About -> {
+                    val version = remember {
+                        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" } catch (_: Throwable) { "" }
+                    }
+                    DshDialog(
+                        title = "Deshboard AI",
+                        onDismiss = { dialog = null },
+                        confirm = { TextButton(onClick = { dialog = null }) { Text("OK", color = Dsh.orange) } }
+                    ) { Text("Private, on-device AI dashboard. Chats aur models sirf is phone mein rehte hain, internet permission hi nahi li gayi.\n\nVersion $version") }
+                }
+                Dlg.EditName -> {
+                    var value by remember { mutableStateOf(userName) }
+                    DshDialog(
+                        title = "Aapka naam",
+                        onDismiss = { dialog = null },
+                        confirm = {
+                            TextButton(onClick = {
+                                val v = value.trim().ifEmpty { "User" }
+                                userName = v
+                                store.putStr("name", v)
+                                dialog = null
+                            }) { Text("Save", color = Dsh.orange) }
+                        },
+                        dismiss = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Dsh.secondary) } }
+                    ) {
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { value = it.take(30) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Dsh.text, unfocusedTextColor = Dsh.text,
+                                cursorColor = Dsh.orange, focusedBorderColor = Dsh.orange, unfocusedBorderColor = Dsh.border
+                            )
+                        )
+                    }
+                }
+                Dlg.PickDefault -> DshDialog(
+                    title = "Default module",
+                    onDismiss = { dialog = null },
+                    confirm = { TextButton(onClick = { dialog = null }) { Text("Close", color = Dsh.orange) } }
+                ) {
+                    Column {
+                        modules.forEach { m ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    defaultModuleId = m.id
+                                    store.putStr("defaultModule", m.id)
+                                    dialog = null
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = m.id == defaultModuleId,
+                                    onClick = {
+                                        defaultModuleId = m.id
+                                        store.putStr("defaultModule", m.id)
+                                        dialog = null
+                                    },
+                                    colors = RadioButtonDefaults.colors(selectedColor = Dsh.orange)
+                                )
+                                Text(m.name, color = Dsh.text)
+                            }
+                        }
+                    }
+                }
+                Dlg.Prompts -> DshDialog(
+                    title = "Quick prompts",
+                    onDismiss = { dialog = null },
+                    confirm = { TextButton(onClick = { dialog = null }) { Text("Close", color = Dsh.orange) } }
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (savedPrompts.toList() + builtInPrompts).forEach { p ->
+                            val isSaved = p in savedPrompts
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Dsh.altBg)
+                                    .clickable {
+                                        draft = p
+                                        dialog = null
+                                        newChat()
+                                        draft = p
+                                        go(Page.Chat)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(p, color = Dsh.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                if (isSaved) {
+                                    IconButtonDsh(Icons.Filled.Close, "Remove prompt", {
+                                        savedPrompts.remove(p)
+                                        store.savePrompts(savedPrompts.toList())
+                                    }, 32, Dsh.hint)
+                                }
+                            }
+                        }
+                    }
+                }
+                is Dlg.Info -> DshDialog(
+                    title = d.title,
+                    onDismiss = { dialog = null },
+                    confirm = { TextButton(onClick = { dialog = null }) { Text("OK", color = Dsh.orange) } }
+                ) { Text(d.body) }
+            }
+
+            val progress = importProgress
+            if (progress != null) {
+                AlertDialog(
+                    onDismissRequest = {},
+                    properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                    containerColor = Dsh.card,
+                    titleContentColor = Dsh.text,
+                    textContentColor = Dsh.secondary,
+                    title = { Text("Module import ho raha hai") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(importName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            LinearProgressIndicator(progress = { progress }, color = Dsh.orange, trackColor = Dsh.divider, modifier = Modifier.fillMaxWidth())
+                            Text("${(progress * 100).toInt()}%  ·  App band mat karo")
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = { TextButton(onClick = { importJob?.cancel() }) { Text("Cancel", color = Dsh.deleteText) } }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DshDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    confirm: @Composable () -> Unit,
+    dismiss: @Composable (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Dsh.card,
+        titleContentColor = Dsh.text,
+        textContentColor = Dsh.secondary,
+        title = { Text(title) },
+        text = content,
+        confirmButton = confirm,
+        dismissButton = dismiss
+    )
 }
 
 @Composable
@@ -337,7 +990,10 @@ private fun HomeScreen(
     onNewChat: () -> Unit,
     onModules: () -> Unit,
     onRecent: () -> Unit,
-    onTab: (Page) -> Unit
+    onQuickPrompt: () -> Unit,
+    onTab: (Page) -> Unit,
+    moduleChip: String,
+    defaultName: String
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -383,14 +1039,14 @@ private fun HomeScreen(
                     Text("Aaj kya\nbanana hai?", color = Dsh.text, fontSize = 34.sp, lineHeight = 37.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Apne device par private AI se baat karo", color = Dsh.secondary, fontSize = 14.sp, lineHeight = 18.sp)
                     Row(
-                        Modifier.clip(CircleShape).background(Color(0xFFEAF4E7)).clickable(onClick = onModules).padding(horizontal = 12.dp, vertical = 9.dp),
+                        Modifier.clip(CircleShape).background(Dsh.mint).clickable(onClick = onModules).padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Memory, null, tint = Color(0xFF315F3E), modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Memory, null, tint = Dsh.mintText, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("2 modules ready", color = Color(0xFF315F3E), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(moduleChip, color = Dsh.mintText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(5.dp))
-                        Icon(Icons.Filled.ChevronRight, null, tint = Color(0xFF315F3E), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.ChevronRight, null, tint = Dsh.mintText, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -411,14 +1067,14 @@ private fun HomeScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FeatureCard(Modifier.weight(1f), Icons.Filled.Widgets, "Gemma 2B", "Local model ke saath kaam karo", onModules)
-                FeatureCard(Modifier.weight(1f), Icons.Filled.Bolt, "Quick Prompt", "Tayyar prompts se jaldi shuru karo", onNewChat)
+                FeatureCard(Modifier.weight(1f), Icons.Filled.Widgets, defaultName, "Local model ke saath kaam karo", onModules)
+                FeatureCard(Modifier.weight(1f), Icons.Filled.Bolt, "Quick Prompt", "Tayyar prompts se jaldi shuru karo", onQuickPrompt)
                 FeatureCard(Modifier.weight(1f), Icons.Filled.Description, "Recent Chats", "Apni pichli baatein dobara kholo", onRecent)
             }
             SurfaceCard(Modifier.fillMaxWidth().height(74.dp), radius = 16.dp) {
                 Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(Color(0xFFEAF4E7)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Shield, null, tint = Color(0xFF315F3E), modifier = Modifier.size(27.dp))
+                    Box(Modifier.size(46.dp).clip(CircleShape).background(Dsh.mint), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Shield, null, tint = Dsh.mintText, modifier = Modifier.size(27.dp))
                     }
                     Spacer(Modifier.width(14.dp))
                     Column {
@@ -452,17 +1108,51 @@ private fun FeatureCard(modifier: Modifier, icon: ImageVector, title: String, de
 
 @Composable
 private fun ChatScreen(
-    module: String,
+    moduleName: String,
+    moduleState: String,
+    moduleLoaded: Boolean,
+    status: String,
     draft: String,
     onDraft: (String) -> Unit,
-    messages: List<ChatMessage>,
+    messages: List<Msg>,
+    generating: Boolean,
+    attachName: String?,
+    onClearAttach: () -> Unit,
+    searchOpen: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    onSearch: () -> Unit,
     onMenu: () -> Unit,
     onSend: () -> Unit,
-    onBack: () -> Unit,
+    onStop: () -> Unit,
+    onRegenerate: () -> Unit,
+    onAttach: () -> Unit,
+    onMic: () -> Unit,
+    onNewChat: () -> Unit,
+    onShare: () -> Unit,
+    onSavePrompt: () -> Unit,
+    onDeleteChat: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val scroll = rememberScrollState()
     val clipboard = LocalClipboardManager.current
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var sendTick by remember { mutableStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val shown = if (searchOpen && query.isNotBlank()) messages.filter { it.text.contains(query, ignoreCase = true) } else messages
+    val lastAssistantId = messages.lastOrNull { !it.fromUser }?.id
+
+    // Always keep the newest message / streaming text in view (also when the keyboard opens).
+    LaunchedEffect(Unit) { snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) } }
+    // After sending, keep the keyboard open and the cursor in the box.
+    LaunchedEffect(sendTick) {
+        if (sendTick > 0) {
+            try { focus.requestFocus() } catch (_: Throwable) { }
+            keyboard?.show()
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 14.dp),
@@ -472,22 +1162,51 @@ private fun ChatScreen(
             Spacer(Modifier.width(10.dp))
             Text("Deshboard ", color = Dsh.text, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
             Text("AI", color = Dsh.orange, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-            IconButtonDsh(Icons.Filled.Search, "Search", { onToast("Search UI prototype") }, 40)
-            IconButtonDsh(Icons.Filled.MoreVert, "More options", { onToast("Chat options") }, 36)
+            IconButtonDsh(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "Search", onSearch, 40)
+            Box {
+                IconButtonDsh(Icons.Filled.MoreVert, "More options", { menuOpen = true }, 36)
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Dsh.card) {
+                    DropdownMenuItem(text = { Text("Naya chat", color = Dsh.text) }, onClick = { menuOpen = false; onNewChat() })
+                    DropdownMenuItem(text = { Text("Chat share karo", color = Dsh.text) }, onClick = { menuOpen = false; onShare() })
+                    DropdownMenuItem(text = { Text("Draft ko prompt save karo", color = Dsh.text) }, onClick = { menuOpen = false; onSavePrompt() })
+                    DropdownMenuItem(text = { Text("Chat delete karo", color = Dsh.deleteText) }, onClick = { menuOpen = false; onDeleteChat() })
+                }
+            }
+        }
+        if (searchOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+                    .background(Dsh.altBg).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Search, null, tint = Dsh.hint, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Is chat mein dhundho…", color = Dsh.hint, fontSize = 15.sp)
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQuery,
+                        singleLine = true,
+                        textStyle = TextStyle(color = Dsh.text, fontSize = 15.sp),
+                        cursorBrush = SolidColor(Dsh.orange),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(48.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(module, color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(moduleName, color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(Dsh.green))
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (moduleLoaded) Dsh.green else Dsh.hint))
                     Spacer(Modifier.width(7.dp))
-                    Text("Loaded", color = Dsh.hint, fontSize = 15.sp)
+                    Text(moduleState, color = Dsh.hint, fontSize = 15.sp)
                 }
             }
             Box(Modifier.clip(CircleShape).background(Dsh.softOrange).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text("$module · Local", color = Color(0xFFB54F25), fontSize = 12.sp)
+                Text("On-device", color = Dsh.accentText, fontSize = 12.sp)
             }
         }
         Divider(color = Dsh.divider, thickness = 1.dp, modifier = Modifier.padding(top = 8.dp))
@@ -495,7 +1214,18 @@ private fun ChatScreen(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
-            messages.forEachIndexed { index, message ->
+            if (messages.isEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(64.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Text("Naya chat shuru karo", color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Neeche message likho. Jawab isi phone par banta hai, internet ki zarurat nahi.", color = Dsh.hint, fontSize = 14.sp, lineHeight = 19.sp)
+                }
+            } else if (shown.isEmpty()) {
+                Text("Koi message nahi mila.", color = Dsh.hint, modifier = Modifier.padding(top = 24.dp))
+            }
+            shown.forEach { message ->
                 if (message.fromUser) {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -505,97 +1235,202 @@ private fun ChatScreen(
                             }
                         }
                         Spacer(Modifier.height(5.dp))
-                        Text("${message.time}  ✓✓", color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
+                        Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
                     }
                 } else {
+                    val pending = message.text.isEmpty() && generating && message.id == lastAssistantId
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
-                            TextBubble(message.text, false, Modifier.weight(1f, fill = false).widthIn(max = 320.dp))
+                            TextBubble(message.text, false, Modifier.weight(1f, fill = false).widthIn(max = 320.dp), pending)
                         }
-                        Text(message.time, color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
-                        Row(Modifier.padding(start = 48.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SmallAction(Icons.Outlined.ContentCopy, "Copy") {
-                                clipboard.setText(AnnotatedString(message.text))
-                                onToast("Copied")
+                        Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
+                        if (!pending && message.text.isNotEmpty()) {
+                            Row(Modifier.padding(start = 48.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SmallAction(Icons.Outlined.ContentCopy, "Copy") {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    onToast("Copied")
+                                }
+                                if (message.id == lastAssistantId && !generating) {
+                                    SmallAction(Icons.Filled.Refresh, "Regenerate") { onRegenerate() }
+                                }
                             }
-                            SmallAction(Icons.Filled.Refresh, "Regenerate") { onToast("Regenerate — demo only") }
                         }
                     }
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).imePadding()
-                .shadow(2.dp, RoundedCornerShape(24.dp)).background(Dsh.white, RoundedCornerShape(24.dp))
-                .border(1.dp, Dsh.border, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButtonDsh(Icons.Outlined.AttachFile, "Attach file", { onToast("Attachment picker integration pending") }, 38, Dsh.text)
-            Divider(color = Dsh.divider, modifier = Modifier.width(1.dp).height(34.dp))
-            Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
-                if (draft.isEmpty()) Text("Yahan message likho...", color = Dsh.hint, fontSize = 17.sp)
-                BasicTextField(
-                    value = draft,
-                    onValueChange = onDraft,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Dsh.text, fontSize = 17.sp),
-                    singleLine = true
-                )
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+            if (status.isNotEmpty()) {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = Dsh.orange, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(status, color = Dsh.hint, fontSize = 13.sp)
+                }
             }
-            IconButtonDsh(Icons.Outlined.MicNone, "Voice input", { onToast("Voice input permission/integration pending") }, 38, Dsh.text)
-            Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier.size(50.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Dsh.button, Dsh.buttonEnd)))
-                    .clickable(onClick = onSend),
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Filled.Send, "Send message", tint = Color.White, modifier = Modifier.size(23.dp)) }
+            if (attachName != null) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(Dsh.softOrange)
+                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.AttachFile, null, tint = Dsh.accentText, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(attachName, color = Dsh.accentText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+                    IconButtonDsh(Icons.Filled.Close, "Remove attachment", onClearAttach, 30, Dsh.accentText)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                    .shadow(2.dp, RoundedCornerShape(24.dp)).background(Dsh.white, RoundedCornerShape(24.dp))
+                    .border(1.dp, Dsh.border, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButtonDsh(Icons.Outlined.AttachFile, "Attach file", onAttach, 38, Dsh.text)
+                Divider(color = Dsh.divider, modifier = Modifier.width(1.dp).height(34.dp))
+                Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    if (draft.isEmpty()) Text("Yahan message likho...", color = Dsh.hint, fontSize = 17.sp)
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = onDraft,
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        textStyle = TextStyle(color = Dsh.text, fontSize = 17.sp),
+                        cursorBrush = SolidColor(Dsh.orange),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        maxLines = 5
+                    )
+                }
+                IconButtonDsh(Icons.Outlined.MicNone, "Voice input", onMic, 38, Dsh.text)
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(50.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Dsh.button, Dsh.buttonEnd)))
+                        .focusProperties { canFocus = false }
+                        .clickable {
+                            if (generating) {
+                                onStop()
+                            } else if (draft.isNotBlank() || attachName != null) {
+                                onSend()
+                                sendTick++
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (generating) Icons.Filled.Stop else Icons.Filled.Send,
+                        if (generating) "Stop" else "Send message",
+                        tint = Color.White,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TextBubble(text: String, user: Boolean, modifier: Modifier = Modifier) {
+private fun TextBubble(text: String, user: Boolean, modifier: Modifier = Modifier, pending: Boolean = false) {
     val animated by animateColorAsState(if (user) Dsh.userBubble else Dsh.white, animationSpec = tween(180), label = "bubble")
     Box(
-        modifier.clip(RoundedCornerShape(if (user) 20.dp else 20.dp))
+        modifier.clip(RoundedCornerShape(20.dp))
             .background(animated)
             .then(if (user) Modifier else Modifier.border(1.dp, Dsh.divider, RoundedCornerShape(20.dp)))
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(text, color = Dsh.text, fontSize = 17.sp, lineHeight = 24.sp)
+        Text(
+            if (pending) "Soch raha hai…" else text,
+            color = if (pending) Dsh.hint else Dsh.text,
+            fontSize = (17 * Dsh.fontScale).sp,
+            lineHeight = (24 * Dsh.fontScale).sp
+        )
     }
 }
 
 @Composable
-private fun SmallAction(icon: ImageVector, title: String, onClick: () -> Unit) {
-    Row(
-        Modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, Dsh.border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = Dsh.text, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(7.dp))
-        Text(title, color = Dsh.text, fontSize = 13.sp)
+private fun HistoryScreen(
+    chats: List<Chat>,
+    query: String,
+    onQuery: (String) -> Unit,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    val list = if (query.isBlank()) chats else chats.filter { c ->
+        c.title.contains(query, ignoreCase = true) || c.msgs.any { it.text.contains(query, ignoreCase = true) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButtonDsh(Icons.Filled.ArrowBack, "Back", onBack, 42)
+            Text("Recent Chats", color = Dsh.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f).padding(start = 12.dp))
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp))
+                .background(Dsh.altBg).padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Search, null, tint = Dsh.hint, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Text("Chats mein dhundho…", color = Dsh.hint, fontSize = 15.sp)
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Dsh.text, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Dsh.orange),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (list.isEmpty()) {
+                Text(
+                    if (chats.isEmpty()) "Abhi koi chat nahi hai. Home se Naya Chat shuru karo." else "Koi chat nahi mili.",
+                    color = Dsh.hint,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+            }
+            list.forEach { c ->
+                SurfaceCard(Modifier.fillMaxWidth().clickable { onOpen(c.id) }, radius = 16.dp) {
+                    Row(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.ChatBubbleOutline, null, tint = Dsh.orange, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.title, color = Dsh.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(c.msgs.lastOrNull()?.text ?: "", color = Dsh.hint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(fmtDate(c.updated), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        IconButtonDsh(Icons.Filled.Delete, "Delete chat", { onDelete(c.id) }, 40, Dsh.hint)
+                    }
+                }
+            }
+            Spacer(Modifier.navigationBarsPadding())
+        }
     }
 }
 
 @Composable
 private fun ModulesScreen(
-    modules: List<AiModule>,
+    modules: List<ModuleInfo>,
+    loadedId: String?,
+    loadingId: String?,
     filter: ModuleFilter,
     onFilter: (ModuleFilter) -> Unit,
     onImport: () -> Unit,
     onSelect: (String) -> Unit,
-    onLoad: (AiModule) -> Unit,
+    onLoad: (ModuleInfo) -> Unit,
+    onUnload: () -> Unit,
     onDelete: (String) -> Unit,
     onTab: (Page) -> Unit
 ) {
     val filtered = when (filter) {
         ModuleFilter.All -> modules
-        ModuleFilter.Loaded -> modules.filter { it.loaded }
-        ModuleFilter.NotLoaded -> modules.filterNot { it.loaded }
+        ModuleFilter.Loaded -> modules.filter { it.id == loadedId }
+        ModuleFilter.NotLoaded -> modules.filter { it.id != loadedId }
     }
+    var menuOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo_robot), null, Modifier.size(44.dp))
@@ -604,7 +1439,15 @@ private fun ModulesScreen(
                 Text("Deshboard AI", color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("Apna AI. Apne device pe.", color = Dsh.hint, fontSize = 13.sp)
             }
-            IconButtonDsh(Icons.Filled.MoreVert, "More options", { }, 38)
+            Box {
+                IconButtonDsh(Icons.Filled.MoreVert, "More options", { menuOpen = true }, 38)
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Dsh.card) {
+                    DropdownMenuItem(text = { Text("Import Module", color = Dsh.text) }, onClick = { menuOpen = false; onImport() })
+                    if (loadedId != null) {
+                        DropdownMenuItem(text = { Text("Loaded module unload karo", color = Dsh.text) }, onClick = { menuOpen = false; onUnload() })
+                    }
+                }
+            }
         }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -628,9 +1471,29 @@ private fun ModulesScreen(
                 FilterChipDsh("Not Loaded", filter == ModuleFilter.NotLoaded) { onFilter(ModuleFilter.NotLoaded) }
             }
             filtered.forEach { module ->
-                ModuleCard(module, onSelect = { onSelect(module.id) }, onLoad = { onLoad(module) }, onDelete = { onDelete(module.id) })
+                ModuleCard(
+                    module = module,
+                    loaded = module.id == loadedId,
+                    loading = module.id == loadingId,
+                    onSelect = { onSelect(module.id) },
+                    onLoad = { onLoad(module) },
+                    onUnload = onUnload,
+                    onDelete = { onDelete(module.id) }
+                )
             }
-            if (filtered.isEmpty()) Text("Is filter mein koi module nahi hai.", color = Dsh.hint, modifier = Modifier.padding(20.dp))
+            if (modules.isEmpty()) {
+                SurfaceCard(Modifier.fillMaxWidth(), radius = 16.dp) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Abhi koi module nahi hai", color = Dsh.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Import Module dabao aur phone se ek .litertlm model chuno (jaise Gemma 3 1B). Model HuggingFace ke litert-community se download hota hai. Import ke baad Load dabao aur chat shuru karo.",
+                            color = Dsh.hint, fontSize = 14.sp, lineHeight = 19.sp
+                        )
+                    }
+                }
+            } else if (filtered.isEmpty()) {
+                Text("Is filter mein koi module nahi hai.", color = Dsh.hint, modifier = Modifier.padding(20.dp))
+            }
             Spacer(Modifier.height(5.dp))
         }
         BottomNav(Page.Modules, onTab)
@@ -638,27 +1501,29 @@ private fun ModulesScreen(
 }
 
 @Composable
-private fun FilterChipDsh(label: String, selected: Boolean, onClick: () -> Unit) {
-    val color by animateColorAsState(if (selected) Dsh.button else Dsh.bg, label = "filter-chip")
-    val foreground by animateColorAsState(if (selected) Color.White else Dsh.text, label = "filter-text")
-    Box(
-        Modifier.clip(CircleShape).background(color).border(1.dp, if (selected) color else Dsh.border, CircleShape)
-            .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(label, color = foreground, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) }
-}
-
-@Composable
-private fun ModuleCard(module: AiModule, onSelect: () -> Unit, onLoad: () -> Unit, onDelete: () -> Unit) {
+private fun ModuleCard(
+    module: ModuleInfo,
+    loaded: Boolean,
+    loading: Boolean,
+    onSelect: () -> Unit,
+    onLoad: () -> Unit,
+    onUnload: () -> Unit,
+    onDelete: () -> Unit
+) {
     SurfaceCard(Modifier.fillMaxWidth(), radius = 16.dp) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(module.image), module.name, Modifier.size(56.dp).clip(RoundedCornerShape(15.dp)).clickable(onClick = onSelect))
+                Image(painterResource(moduleIcon(module.name)), module.name, Modifier.size(56.dp).clip(RoundedCornerShape(15.dp)).clickable(onClick = onSelect))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f).clickable(onClick = onSelect)) {
-                    Text(module.name, color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text(if (module.loaded) "Ready  ·  ${module.size}" else "Not loaded  ·  ${module.size}", color = Dsh.hint, fontSize = 14.sp)
-                    if (module.loaded) {
+                    Text(module.name, color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val label = when {
+                        loading -> "Loading…"
+                        loaded -> "Ready"
+                        else -> "Not loaded"
+                    }
+                    Text("$label  ·  ${fmtSize(module.bytes)}", color = Dsh.hint, fontSize = 14.sp)
+                    if (loaded) {
                         Spacer(Modifier.height(5.dp))
                         Box(Modifier.clip(CircleShape).background(Dsh.greenBg).padding(horizontal = 9.dp, vertical = 4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -671,15 +1536,16 @@ private fun ModuleCard(module: AiModule, onSelect: () -> Unit, onLoad: () -> Uni
                 }
                 IconButtonDsh(Icons.Filled.MoreVert, "More actions", onSelect, 34, Dsh.secondary)
             }
-            if (module.loaded) {
-                Divider(color = Dsh.divider, modifier = Modifier.padding(vertical = 10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionButton("Unload", Modifier.weight(1f), false, Icons.Filled.PowerSettingsNew, onLoad)
-                    ActionButton("Delete", Modifier.weight(1f), true, Icons.Filled.Delete, onDelete)
+            Divider(color = Dsh.divider, modifier = Modifier.padding(vertical = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (loaded) {
+                    ActionButton("Unload", Modifier.weight(1f), false, Icons.Filled.PowerSettingsNew, onUnload)
+                } else if (loading) {
+                    ActionButton("Loading…", Modifier.weight(1f), false, Icons.Filled.Download, {}, filled = false)
+                } else {
+                    ActionButton("Load", Modifier.weight(1f), false, Icons.Filled.Download, onLoad, filled = true)
                 }
-            } else {
-                Spacer(Modifier.height(12.dp))
-                ActionButton("Load", Modifier.fillMaxWidth(), false, Icons.Filled.Download, onLoad, filled = true)
+                ActionButton("Delete", Modifier.weight(1f), true, Icons.Filled.Delete, onDelete)
             }
         }
     }
@@ -687,38 +1553,50 @@ private fun ModuleCard(module: AiModule, onSelect: () -> Unit, onLoad: () -> Uni
 
 @Composable
 private fun ModuleDetailScreen(
-    module: AiModule,
+    module: ModuleInfo,
+    loaded: Boolean,
+    loading: Boolean,
     onBack: () -> Unit,
-    onUnload: () -> Unit,
+    onToggle: () -> Unit,
     onDelete: () -> Unit,
-    onCancel: () -> Unit,
-    onToast: (String) -> Unit
+    onCancel: () -> Unit
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         Row(Modifier.fillMaxWidth().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButtonDsh(Icons.Filled.ArrowBack, "Back", onBack, 42)
-            Text(module.name, color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 12.dp))
-            IconButtonDsh(Icons.Filled.MoreVert, "More options", { onToast("Module options") }, 38)
+            Text(module.name, color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp))
+            Box {
+                IconButtonDsh(Icons.Filled.MoreVert, "More options", { menuOpen = true }, 38)
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Dsh.card) {
+                    DropdownMenuItem(text = { Text("Delete module", color = Dsh.deleteText) }, onClick = { menuOpen = false; onDelete() })
+                }
+            }
         }
         SurfaceCard(Modifier.fillMaxWidth(), radius = 20.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 22.dp)) {
-                Image(painterResource(R.drawable.mod_gemma_big.takeIf { module.id == "gemma" } ?: module.image), module.name, Modifier.size(110.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(24.dp)))
+                val big = if ("gemma" in module.name.lowercase()) R.drawable.mod_gemma_big else moduleIcon(module.name)
+                Image(painterResource(big), module.name, Modifier.size(110.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(24.dp)))
                 Spacer(Modifier.height(12.dp))
                 Text(module.name, color = Dsh.text, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.CenterHorizontally))
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.clip(CircleShape).background(Dsh.softOrange).align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(if (module.loaded) "Loaded" else "Not loaded", color = Color(0xFFB54F25), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(if (loading) "Loading…" else if (loaded) "Loaded" else "Not loaded", color = Dsh.accentText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 Divider(color = Dsh.divider, modifier = Modifier.padding(vertical = 14.dp))
-                DetailRow(Icons.Filled.Storage, "Size", module.size)
-                DetailRow(Icons.Filled.Description, "Type", module.type)
-                DetailRow(Icons.Outlined.FolderOpen, "Location", module.location)
-                DetailRow(Icons.Outlined.AccessTime, "Last used", if (module.loaded) module.lastUsed else "—")
+                DetailRow(Icons.Filled.Storage, "Size", fmtSize(module.bytes))
+                DetailRow(Icons.Filled.Description, "Type", ".litertlm")
+                DetailRow(Icons.Outlined.FolderOpen, "Location", "App storage")
+                DetailRow(Icons.Outlined.AccessTime, "Last used", if (module.lastUsed > 0) fmtDate(module.lastUsed) else "Kabhi nahi")
             }
         }
         Spacer(Modifier.height(20.dp))
         Text("Module actions", color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
-        ActionButton(if (module.loaded) "Unload module" else "Load module", Modifier.fillMaxWidth(), false, Icons.Filled.PowerSettingsNew, onUnload, filled = true)
+        ActionButton(
+            if (loading) "Loading…" else if (loaded) "Unload module" else "Load module",
+            Modifier.fillMaxWidth(), false, Icons.Filled.PowerSettingsNew,
+            { if (!loading) onToggle() }, filled = true
+        )
         Spacer(Modifier.height(9.dp))
         ActionButton("Delete module", Modifier.fillMaxWidth(), true, Icons.Filled.Delete, onDelete, filled = true)
         Spacer(Modifier.height(9.dp))
@@ -733,21 +1611,19 @@ private fun ModuleDetailScreen(
             Text("Delete karne ke baad module dobara import karna padega.", color = Dsh.warningText, fontSize = 14.sp, lineHeight = 19.sp)
         }
         Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.navigationBarsPadding())
     }
 }
 
 @Composable
-private fun DetailRow(icon: ImageVector, label: String, value: String) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = Dsh.hint, modifier = Modifier.size(22.dp))
-        Text(label, color = Dsh.hint, fontSize = 15.sp, modifier = Modifier.padding(start = 18.dp).weight(1f))
-        Text(value, color = Dsh.text, fontSize = 15.sp)
-    }
-    Divider(color = Dsh.divider)
+private fun SectionLabel(text: String) {
+    Text(text, color = Dsh.hint, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
 }
 
 @Composable
 private fun SettingsScreen(
+    userName: String,
+    onName: () -> Unit,
     defaultModule: String,
     onDefaultModule: () -> Unit,
     hinglish: Boolean,
@@ -764,37 +1640,45 @@ private fun SettingsScreen(
     onAbout: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo_robot), null, Modifier.size(44.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Deshboard AI", color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Apna AI. Apne device pe.", color = Dsh.hint, fontSize = 13.sp)
+            }
+        }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Settings", color = Dsh.text, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 12.dp))
-            SurfaceCard(Modifier.fillMaxWidth().height(82.dp), radius = 16.dp) {
+            SurfaceCard(Modifier.fillMaxWidth().height(82.dp).clickable(onClick = onName), radius = 16.dp) {
                 Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(54.dp).clip(CircleShape).background(Dsh.softOrange), contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.Person, null, tint = Dsh.orange, modifier = Modifier.size(30.dp))
                     }
                     Spacer(Modifier.width(13.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Shahnawaz", color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(userName, color = Dsh.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("Local AI mode", color = Dsh.hint, fontSize = 15.sp)
                     }
-                    Icon(Icons.Filled.ChevronRight, null, tint = Dsh.hint, modifier = Modifier.size(23.dp))
+                    Icon(Icons.Filled.Edit, null, tint = Dsh.hint, modifier = Modifier.size(22.dp))
                 }
             }
-            Text("Chat", color = Dsh.hint, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp, bottom = (-8).dp))
+            SectionLabel("Chat")
             SettingsGroup {
                 SettingRow(Icons.Filled.Widgets, "Default module", defaultModule, onDefaultModule)
                 SettingToggle(Icons.Outlined.ChatBubbleOutline, "Hinglish replies", hinglish, onHinglish)
                 SettingToggle(Icons.Filled.Bolt, "Streaming animation", streaming, onStreaming)
                 SettingRow(Icons.Outlined.TextFields, "Message font size", fontSizeName, onFontSize)
             }
-            Text("Storage", color = Dsh.hint, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp, bottom = (-8).dp))
+            SectionLabel("Storage")
             SettingsGroup {
                 SettingRow(Icons.Filled.Download, "Imported modules", "", onImported)
                 SettingRow(Icons.Filled.Delete, "Clear chat history", "", onClearHistory)
             }
-            Text("App", color = Dsh.hint, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp, bottom = (-8).dp))
+            SectionLabel("App")
             SettingsGroup {
                 SettingRow(Icons.Outlined.Palette, "Theme", themeName, onTheme)
                 SettingRow(Icons.Outlined.Info, "About Deshboard AI", "", onAbout)
@@ -803,6 +1687,95 @@ private fun SettingsScreen(
         }
         BottomNav(Page.Settings, onTab)
     }
+}
+
+@Composable
+private fun DrawerSheet(
+    userName: String,
+    recents: List<Chat>,
+    onOpenChat: (String) -> Unit,
+    onSelect: (String) -> Unit
+) {
+    Column(
+        Modifier.fillMaxHeight().fillMaxWidth(0.62f).widthIn(max = 320.dp)
+            .background(Dsh.bg).navigationBarsPadding().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())
+    ) {
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Deshboard ", color = Dsh.text, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            Text("AI", color = Dsh.orange, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).border(1.dp, Dsh.divider, RoundedCornerShape(15.dp)).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(46.dp).clip(CircleShape).background(Dsh.userBubble), contentAlignment = Alignment.Center) {
+                Text(userName.take(1).uppercase(), color = Dsh.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(userName, color = Dsh.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Dsh.green))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Local mode", color = Dsh.hint, fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(15.dp))
+        DrawerItem(Icons.Outlined.ChatBubbleOutline, "Naya Chat", selected = true) { onSelect("chat") }
+        DrawerItem(Icons.Filled.History, "Recent Chats") { onSelect("recent chats") }
+        DrawerItem(Icons.Outlined.BookmarkBorder, "Saved Prompts") { onSelect("saved prompts") }
+        DrawerItem(Icons.Filled.Widgets, "Modules") { onSelect("modules") }
+        DrawerItem(Icons.Filled.Settings, "Settings") { onSelect("settings") }
+        Divider(color = Dsh.divider, modifier = Modifier.padding(vertical = 13.dp))
+        Text("Recent", color = Dsh.hint, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        if (recents.isEmpty()) {
+            Text("Abhi koi chat nahi", color = Dsh.hint, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        }
+        recents.forEach { c -> RecentDrawerItem(c.title) { onOpenChat(c.id) } }
+        Spacer(Modifier.weight(1f, fill = false))
+        Divider(color = Dsh.divider, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
+        DrawerItem(Icons.Filled.HelpOutline, "Help & About") { onSelect("help & about") }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun SmallAction(icon: ImageVector, title: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, Dsh.border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Dsh.text, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(title, color = Dsh.text, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun FilterChipDsh(label: String, selected: Boolean, onClick: () -> Unit) {
+    val color by animateColorAsState(if (selected) Dsh.button else Dsh.bg, label = "filter-chip")
+    val foreground by animateColorAsState(if (selected) Color.White else Dsh.text, label = "filter-text")
+    Box(
+        Modifier.clip(CircleShape).background(color).border(1.dp, if (selected) color else Dsh.border, CircleShape)
+            .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(label, color = foreground, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) }
+}
+
+@Composable
+private fun DetailRow(icon: ImageVector, label: String, value: String) {
+    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Dsh.hint, modifier = Modifier.size(22.dp))
+        Text(label, color = Dsh.hint, fontSize = 15.sp, modifier = Modifier.padding(start = 18.dp).weight(1f))
+        Text(value, color = Dsh.text, fontSize = 15.sp)
+    }
+    Divider(color = Dsh.divider)
 }
 
 @Composable
@@ -852,55 +1825,6 @@ private fun SettingToggle(icon: ImageVector, title: String, checked: Boolean, on
 }
 
 @Composable
-private fun DrawerSheet(onSelect: (String) -> Unit) {
-    Column(
-        Modifier.fillMaxHeight().fillMaxWidth(0.62f).widthIn(max = 320.dp)
-            .background(Dsh.bg).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())
-    ) {
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Deshboard ", color = Dsh.text, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            Text("AI", color = Dsh.orange, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-        }
-        Spacer(Modifier.height(18.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).border(1.dp, Dsh.divider, RoundedCornerShape(15.dp)).padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.size(46.dp).clip(CircleShape).background(Dsh.userBubble), contentAlignment = Alignment.Center) {
-                Text("S", color = Dsh.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Shahnawaz", color = Dsh.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Dsh.green))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Local mode", color = Dsh.hint, fontSize = 12.sp)
-                }
-            }
-            Icon(Icons.Filled.ChevronRight, null, tint = Dsh.hint)
-        }
-        Spacer(Modifier.height(15.dp))
-        DrawerItem(Icons.Outlined.ChatBubbleOutline, "Naya Chat", selected = true) { onSelect("chat") }
-        DrawerItem(Icons.Filled.History, "Recent Chats") { onSelect("recent chats") }
-        DrawerItem(Icons.Outlined.BookmarkBorder, "Saved Prompts") { onSelect("saved prompts") }
-        DrawerItem(Icons.Filled.Widgets, "Modules") { onSelect("modules") }
-        DrawerItem(Icons.Filled.Settings, "Settings") { onSelect("settings") }
-        Divider(color = Dsh.divider, modifier = Modifier.padding(vertical = 13.dp))
-        Text("Recent", color = Dsh.hint, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        RecentDrawerItem("Android app ideas") { onSelect("chat") }
-        RecentDrawerItem("Gemma ko load kaise kare?") { onSelect("chat") }
-        Spacer(Modifier.weight(1f, fill = false))
-        Divider(color = Dsh.divider, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
-        DrawerItem(Icons.Filled.HelpOutline, "Help & About") { onSelect("help & about") }
-        Spacer(Modifier.height(12.dp))
-    }
-}
-
-@Composable
 private fun DrawerItem(icon: ImageVector, title: String, selected: Boolean = false, onClick: () -> Unit) {
     val bg by animateColorAsState(if (selected) Dsh.sidebarSelected else Color.Transparent, label = "drawer-item")
     val fg by animateColorAsState(if (selected) Dsh.orange else Dsh.text, label = "drawer-label")
@@ -916,7 +1840,7 @@ private fun DrawerItem(icon: ImageVector, title: String, selected: Boolean = fal
 @Composable
 private fun RecentDrawerItem(title: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(bottom = 7.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFFF6F4F1))
+        Modifier.fillMaxWidth().padding(bottom = 7.dp).clip(RoundedCornerShape(11.dp)).background(Dsh.altBg)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -975,7 +1899,7 @@ private fun ActionButton(
     val bg = when {
         filled && !destructive -> Dsh.button
         destructive -> Dsh.deleteBg
-        else -> Color(0xFFF8F6F3)
+        else -> Dsh.altBg
     }
     val fg = when {
         filled && !destructive -> Color.White

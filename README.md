@@ -15,15 +15,20 @@ Native Android UI prototype built with Kotlin and Jetpack Compose. The project r
 
 This is a UI-first prototype. The Gemma/Phi/Llama entries demonstrate the supplied design only; no model runtime, real model import/download, persistent chat database, voice transcription or attachment picker is connected yet. Demo chat replies disclose that the on-device model runtime is not connected. Module load/delete state is in memory and resets when the app restarts.
 
-## Termux build
+## Termux build (local, verified 2026-12-12)
 
-Project settings currently require Java 17, Gradle 9.6+ and Android SDK platform 37 (see `app/build.gradle.kts`). From this folder:
+Built fully on the phone, no GitHub Actions needed:
 
 ```sh
-gradle :app:assembleDebug
+./build-termux.sh      # runs gradle :app:assembleDebug, copies APK to /sdcard/Download
 ```
 
-Expected output: `app/build/outputs/apk/debug/app-debug.apk`. Java 17 and Gradle are now installed in Termux. An Android SDK path was not present at the last check; the current build attempt will confirm the exact SDK/tooling requirement before any further setup.
+Output: `app/build/outputs/apk/debug/app-debug.apk` (about 19 MB, takes ~10 min on the phone).
+
+One-time setup already done on this phone: Termux `aapt2` + `openjdk-17` + `gradle` packages; SDK in `~/android-sdk`
+(`platforms/android-37.0` with an `android-37` symlink, `build-tools/36.0.0` with `aapt2` linked to Termux's aarch64 one,
+`licenses/` accepted); `android.aapt2FromMavenOverride=$PREFIX/bin/aapt2` in `~/.gradle/gradle.properties`.
+`local.properties` (sdk.dir) is git-ignored.
 
 ## Smoke-test checklist
 
