@@ -17,6 +17,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -98,6 +115,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1183,7 +1201,11 @@ private fun ChatScreen(
     onDeleteChat: () -> Unit,
     onToast: (String) -> Unit
 ) {
-    val scroll = rememberScrollState()
+    val listState = rememberLazyListState()
+    val uiScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    val showJump by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 300 } }
     val clipboard = LocalClipboardManager.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1192,8 +1214,9 @@ private fun ChatScreen(
     val shown = if (searchOpen && query.isNotBlank()) messages.filter { it.text.contains(query, ignoreCase = true) } else messages
     val lastAssistantId = messages.lastOrNull { !it.fromUser }?.id
 
-    // Always keep the newest message / streaming text in view (also when the keyboard opens).
-    LaunchedEffect(Unit) { snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) } }
+    // The list is reversed (newest = index 0, anchored to the bottom), so streaming text and the keyboard
+    // never push the latest message out of view. A new/edited message always jumps back to the bottom.
+    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) listState.scrollToItem(0) }
     // Edit starts: put the cursor in the box.
     LaunchedEffect(editing) {
         if (editing) {
@@ -1204,6 +1227,7 @@ private fun ChatScreen(
     // After sending, keep the keyboard open and the cursor in the box.
     LaunchedEffect(sendTick) {
         if (sendTick > 0) {
+            listState.scrollToItem(0)
             try { focus.requestFocus() } catch (_: Throwable) { }
             keyboard?.show()
         }
@@ -1266,64 +1290,64 @@ private fun ChatScreen(
             }
         }
         Divider(color = Dsh.divider, thickness = 1.dp, modifier = Modifier.padding(top = 8.dp))
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
-                Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(64.dp))
                     Spacer(Modifier.height(14.dp))
                     Text("Naya chat shuru karo", color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
-                    Text("Neeche message likho. Jawab isi phone par banta hai, internet ki zarurat nahi.", color = Dsh.hint, fontSize = 14.sp, lineHeight = 19.sp)
+                    Text(
+                        "Neeche message likho. Jawab isi phone par banta hai, internet ki zarurat nahi.",
+                        color = Dsh.hint, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center
+                    )
                 }
-            } else if (shown.isEmpty()) {
-                Text("Koi message nahi mila.", color = Dsh.hint, modifier = Modifier.padding(top = 24.dp))
+            } else {
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                ) {
+                    if (shown.isEmpty()) {
+                        item(key = "none") { Text("Koi message nahi mila.", color = Dsh.hint, modifier = Modifier.padding(top = 24.dp)) }
+                    }
+                    items(shown.asReversed(), key = { it.id }) { message ->
+                        MessageItem(
+                            message = message,
+                            generating = generating,
+                            isLastAssistant = message.id == lastAssistantId,
+                            menuOpen = menuFor == message.id,
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuFor = message.id
+                            },
+                            onDismissMenu = { menuFor = null },
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(message.text))
+                                onToast("Copied")
+                            },
+                            onEdit = { onEdit(message.id) },
+                            onRegenerate = onRegenerate,
+                            onContinue = onContinue
+                        )
+                    }
+                }
             }
-            shown.forEach { message ->
-                if (message.fromUser) {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TextBubble(message.text, true, Modifier.weight(1f, fill = false).widthIn(max = 300.dp))
-                            Box(Modifier.size(40.dp).clip(CircleShape).background(Dsh.softOrange), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.Person, null, tint = Dsh.orange, modifier = Modifier.size(25.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(5.dp))
-                        Row(Modifier.padding(end = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (!generating) {
-                                IconButtonDsh(Icons.Outlined.ContentCopy, "Copy message", {
-                                    clipboard.setText(AnnotatedString(message.text))
-                                    onToast("Copied")
-                                }, 32, Dsh.hint)
-                                IconButtonDsh(Icons.Filled.Edit, "Edit message", { onEdit(message.id) }, 32, Dsh.hint)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp)
-                        }
-                    }
-                } else {
-                    val pending = message.text.isEmpty() && generating && message.id == lastAssistantId
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
-                            TextBubble(message.text, false, Modifier.weight(1f, fill = false).widthIn(max = 320.dp), pending)
-                        }
-                        Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
-                        if (!pending && message.text.isNotEmpty()) {
-                            Row(Modifier.padding(start = 48.dp, top = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SmallAction(Icons.Outlined.ContentCopy, "Copy") {
-                                    clipboard.setText(AnnotatedString(message.text))
-                                    onToast("Copied")
-                                }
-                                if (message.id == lastAssistantId && !generating) {
-                                    SmallAction(Icons.Filled.Refresh, "Regenerate") { onRegenerate() }
-                                    if (!message.text.startsWith("⚠️")) SmallAction(Icons.Filled.PlayArrow, "Continue") { onContinue() }
-                                }
-                            }
-                        }
-                    }
+            if (showJump) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                        .size(42.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(Dsh.white)
+                        .border(1.dp, Dsh.border, CircleShape)
+                        .clickable { uiScope.launch { listState.animateScrollToItem(0) } },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowDown, "Latest message", tint = Dsh.text, modifier = Modifier.size(26.dp))
                 }
             }
         }
@@ -1415,12 +1439,18 @@ private fun TextBubble(text: String, user: Boolean, modifier: Modifier = Modifie
             .then(if (user) Modifier else Modifier.border(1.dp, Dsh.divider, RoundedCornerShape(20.dp)))
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(
-            if (pending) "Soch raha hai…" else text,
-            color = if (pending) Dsh.hint else Dsh.text,
-            fontSize = (17 * Dsh.fontScale).sp,
-            lineHeight = (24 * Dsh.fontScale).sp
-        )
+        if (pending) {
+            val transition = rememberInfiniteTransition(label = "typing")
+            val alpha by transition.animateFloat(
+                initialValue = 0.35f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "typing-alpha"
+            )
+            Text("Soch raha hai…", color = Dsh.hint.copy(alpha = alpha), fontSize = (17 * Dsh.fontScale).sp, lineHeight = (24 * Dsh.fontScale).sp)
+        } else if (user) {
+            Text(text, color = Dsh.text, fontSize = (17 * Dsh.fontScale).sp, lineHeight = (24 * Dsh.fontScale).sp)
+        } else {
+            MarkdownText(text)
+        }
     }
 }
 
@@ -2011,5 +2041,254 @@ private fun IconButtonDsh(
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size((size * 0.58f).dp))
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Chat message row (long-press menu) + lightweight Markdown renderer for AI replies
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun MessageItem(
+    message: Msg,
+    generating: Boolean,
+    isLastAssistant: Boolean,
+    menuOpen: Boolean,
+    onLongPress: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
+    onRegenerate: () -> Unit,
+    onContinue: () -> Unit
+) {
+    val longPress by rememberUpdatedState(onLongPress)
+    val hold = Modifier.pointerInput(message.id) { detectTapGestures(onLongPress = { longPress() }) }
+    if (message.fromUser) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    TextBubble(message.text, true, Modifier.widthIn(max = 300.dp).then(hold))
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu, containerColor = Dsh.card) {
+                        DropdownMenuItem(
+                            text = { Text("Copy", color = Dsh.text) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                            onClick = { onDismissMenu(); onCopy() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit karke dobara bhejo", color = Dsh.text) },
+                            leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                            onClick = { onDismissMenu(); onEdit() }
+                        )
+                    }
+                }
+                Box(Modifier.size(40.dp).clip(CircleShape).background(Dsh.softOrange), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Person, null, tint = Dsh.orange, modifier = Modifier.size(25.dp))
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
+        }
+    } else {
+        val pending = message.text.isEmpty() && generating && isLastAssistant
+        val canContinue = isLastAssistant && !generating && !message.text.startsWith("⚠️")
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
+                Box(Modifier.weight(1f, fill = false)) {
+                    TextBubble(message.text, false, Modifier.widthIn(max = 320.dp).then(if (pending) Modifier else hold), pending)
+                    DropdownMenu(expanded = menuOpen && !pending, onDismissRequest = onDismissMenu, containerColor = Dsh.card) {
+                        DropdownMenuItem(
+                            text = { Text("Copy", color = Dsh.text) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                            onClick = { onDismissMenu(); onCopy() }
+                        )
+                        if (isLastAssistant && !generating) {
+                            DropdownMenuItem(
+                                text = { Text("Dubara banao", color = Dsh.text) },
+                                leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                                onClick = { onDismissMenu(); onRegenerate() }
+                            )
+                        }
+                        if (canContinue) {
+                            DropdownMenuItem(
+                                text = { Text("Aage likho (Continue)", color = Dsh.text) },
+                                leadingIcon = { Icon(Icons.Filled.PlayArrow, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                                onClick = { onDismissMenu(); onContinue() }
+                            )
+                        }
+                    }
+                }
+            }
+            Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
+            if (!pending && message.text.isNotEmpty()) {
+                Row(
+                    Modifier.padding(start = 48.dp, top = 12.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SmallAction(Icons.Outlined.ContentCopy, "Copy") { onCopy() }
+                    if (isLastAssistant && !generating) {
+                        SmallAction(Icons.Filled.Refresh, "Regenerate") { onRegenerate() }
+                        if (canContinue) SmallAction(Icons.Filled.PlayArrow, "Continue") { onContinue() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private sealed class MdBlock {
+    data class Para(val text: String) : MdBlock()
+    data class Head(val level: Int, val text: String) : MdBlock()
+    data class Item(val indent: Int, val marker: String, val text: String) : MdBlock()
+    data class Code(val lang: String, val code: String) : MdBlock()
+}
+
+private val mdItemRe = Regex("^(\\s*)([-*+•]|\\d{1,3}[.)])\\s+(.*)$")
+private val mdHeadRe = Regex("^\\s{0,3}(#{1,4})\\s+(.*)$")
+private val mdRuleRe = Regex("^\\s*([-*_])(\\s*\\1){2,}\\s*$")
+
+private fun parseMd(src: String): List<MdBlock> {
+    val out = ArrayList<MdBlock>()
+    val para = StringBuilder()
+    fun flushPara() {
+        if (para.isNotBlank()) out.add(MdBlock.Para(para.toString().trimEnd()))
+        para.clear()
+    }
+    val lines = src.replace("\r", "").split("\n")
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val t = line.trim()
+        if (t.startsWith("```")) {
+            flushPara()
+            val lang = t.removePrefix("```").trim()
+            val code = StringBuilder()
+            i++
+            while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(lines[i])
+                i++
+            }
+            out.add(MdBlock.Code(lang, code.toString()))
+            i++
+            continue
+        }
+        val h = mdHeadRe.matchEntire(line)
+        val li = mdItemRe.matchEntire(line)
+        when {
+            t.isEmpty() -> flushPara()
+            mdRuleRe.matches(line) -> flushPara()
+            h != null -> {
+                flushPara()
+                out.add(MdBlock.Head(h.groupValues[1].length, h.groupValues[2].trim()))
+            }
+            li != null -> {
+                flushPara()
+                val m = li.groupValues[2]
+                out.add(MdBlock.Item(li.groupValues[1].length / 2, if (m[0].isDigit()) m else "•", li.groupValues[3]))
+            }
+            else -> {
+                if (para.isNotEmpty()) para.append('\n')
+                para.append(line)
+            }
+        }
+        i++
+    }
+    flushPara()
+    return out
+}
+
+/** Inline markdown: **bold**, *italic* / _italic_, `code`. Unmatched markers are shown as plain text. */
+private fun AnnotatedString.Builder.md(s: String, codeBg: Color) {
+    var i = 0
+    val plain = StringBuilder()
+    fun flush() {
+        if (plain.isNotEmpty()) {
+            append(plain.toString())
+            plain.clear()
+        }
+    }
+    while (i < s.length) {
+        val c = s[i]
+        if (c == '`') {
+            val e = s.indexOf('`', i + 1)
+            if (e > i + 1) {
+                flush()
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(s.substring(i + 1, e)) }
+                i = e + 1
+                continue
+            }
+        }
+        if (s.startsWith("**", i)) {
+            val e = s.indexOf("**", i + 2)
+            if (e > i + 2) {
+                flush()
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { md(s.substring(i + 2, e), codeBg) }
+                i = e + 2
+                continue
+            }
+        }
+        if ((c == '*' || c == '_') && i + 1 < s.length && !s[i + 1].isWhitespace() && s[i + 1] != c) {
+            val e = s.indexOf(c, i + 1)
+            val boundaryOk = c == '*' || i == 0 || !s[i - 1].isLetterOrDigit()
+            if (e > i + 1 && !s[e - 1].isWhitespace() && boundaryOk) {
+                flush()
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { md(s.substring(i + 1, e), codeBg) }
+                i = e + 1
+                continue
+            }
+        }
+        plain.append(c)
+        i++
+    }
+    flush()
+}
+
+@Composable
+private fun MarkdownText(text: String) {
+    val blocks = remember(text) { parseMd(text) }
+    val clipboard = LocalClipboardManager.current
+    val size = 17 * Dsh.fontScale
+    val codeBg = Dsh.altBg
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { b ->
+            when (b) {
+                is MdBlock.Para -> Text(
+                    buildAnnotatedString { md(b.text, codeBg) },
+                    color = Dsh.text, fontSize = size.sp, lineHeight = (size * 1.41f).sp
+                )
+                is MdBlock.Head -> Text(
+                    buildAnnotatedString { md(b.text, codeBg) },
+                    color = Dsh.text, fontWeight = FontWeight.Bold,
+                    fontSize = (size + if (b.level == 1) 4f else if (b.level == 2) 2f else 1f).sp,
+                    lineHeight = (size * 1.45f).sp
+                )
+                is MdBlock.Item -> Row(Modifier.padding(start = (b.indent * 14).dp)) {
+                    Text(b.marker, color = Dsh.accentText, fontSize = size.sp, lineHeight = (size * 1.41f).sp, modifier = Modifier.widthIn(min = 18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        buildAnnotatedString { md(b.text, codeBg) },
+                        color = Dsh.text, fontSize = size.sp, lineHeight = (size * 1.41f).sp, modifier = Modifier.weight(1f)
+                    )
+                }
+                is MdBlock.Code -> Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(codeBg)
+                        .border(1.dp, Dsh.divider, RoundedCornerShape(10.dp))
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(b.lang.ifBlank { "code" }, color = Dsh.hint, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(b.code)) }) {
+                            Text("Copy code", color = Dsh.accentText, fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        b.code, color = Dsh.text, fontFamily = FontFamily.Monospace, fontSize = (13 * Dsh.fontScale).sp,
+                        lineHeight = (19 * Dsh.fontScale).sp,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    )
+                }
+            }
+        }
     }
 }
