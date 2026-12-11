@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -265,6 +266,7 @@ private fun DeshboardApp() {
     var generating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var genJob by remember { mutableStateOf<Job?>(null) }
+    var editingId by remember { mutableStateOf<String?>(null) }
     var chatSearchOpen by remember { mutableStateOf(false) }
     var chatQuery by remember { mutableStateOf("") }
     var historyQuery by remember { mutableStateOf("") }
@@ -311,6 +313,7 @@ private fun DeshboardApp() {
     }
     fun newChat() {
         stopGeneration()
+        editingId = null
         if (messages.isNotEmpty()) {
             currentChatId = newId()
             messages.clear()
@@ -324,6 +327,7 @@ private fun DeshboardApp() {
     fun openChat(id: String) {
         val chat = chats.firstOrNull { it.id == id } ?: return
         stopGeneration()
+        editingId = null
         currentChatId = chat.id
         messages.clear()
         messages.addAll(chat.msgs)
@@ -344,6 +348,7 @@ private fun DeshboardApp() {
         scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
         if (id == currentChatId) {
             stopGeneration()
+            editingId = null
             currentChatId = newId()
             messages.clear()
         }
@@ -397,16 +402,16 @@ private fun DeshboardApp() {
         }
     }
 
-    fun startGeneration(prompt: String, history: List<Msg>) {
+    fun startGeneration(prompt: String, history: List<Msg>, resumeId: String? = null, base: String = "") {
         val module = activeModule() ?: return
         generating = true
-        val replyId = newId()
-        messages.add(Msg(replyId, "", false, nowMs()))
+        val replyId = resumeId ?: newId()
+        if (resumeId == null) messages.add(Msg(replyId, "", false, nowMs()))
         val pairs = history.map { it.fromUser to it.text }
         val system = systemPrompt(hinglish)
         val stream = streaming
         genJob = scope.launch {
-            val acc = StringBuilder()
+            val acc = StringBuilder(base)
             try {
                 if (Llm.loadedId != module.id) {
                     statusText = "${module.name} load ho raha hai…"
@@ -422,13 +427,43 @@ private fun DeshboardApp() {
             } catch (e: CancellationException) {
                 if (acc.isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, acc.toString())
             } catch (t: Throwable) {
-                setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
+                if (resumeId != null && base.isNotBlank()) {
+                    setReply(replyId, acc.toString())
+                    toast("Continue nahi ho paya: " + (t.message ?: t.javaClass.simpleName))
+                } else {
+                    setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
+                }
             } finally {
                 statusText = ""
                 generating = false
                 persistChat()
             }
         }
+    }
+    fun continueGeneration() {
+        if (generating) return
+        val idx = messages.indexOfLast { !it.fromUser }
+        if (idx < 0 || idx != messages.size - 1) return
+        val last = messages[idx]
+        if (last.text.isBlank() || last.text.startsWith("⚠️")) return
+        if (activeModule() == null) return
+        editingId = null
+        startGeneration(
+            "Tumhara pichla jawab beech mein ruk gaya tha. Bilkul wahin se aage likho jahan ruke the. Pehle likha hua kuch dohrao mat, sirf baaki bacha hua jawab do.",
+            messages.toList(), last.id, last.text
+        )
+    }
+    fun beginEdit(id: String) {
+        if (generating) stopGeneration()
+        val m = messages.firstOrNull { it.id == id && it.fromUser } ?: return
+        editingId = id
+        draft = m.text.lines().filterNot { it.startsWith("📎 ") }.joinToString("\n").trim()
+        attachName = null
+        attachText = null
+    }
+    fun cancelEdit() {
+        editingId = null
+        draft = ""
     }
     fun sendMessage() {
         if (generating) return
@@ -449,6 +484,12 @@ private fun DeshboardApp() {
         val prompt = if (attachText != null) {
             "File \"${attachName}\" ka content:\n```\n${attachText}\n```\n\n$question"
         } else question
+        val editId = editingId
+        if (editId != null) {
+            val at = messages.indexOfFirst { it.id == editId }
+            if (at >= 0) while (messages.size > at) messages.removeAt(messages.size - 1)
+            editingId = null
+        }
         val history = messages.toList()
         messages.add(Msg(newId(), shown, true, nowMs()))
         draft = ""
@@ -687,6 +728,10 @@ private fun DeshboardApp() {
                         onSend = ::sendMessage,
                         onStop = ::stopGeneration,
                         onRegenerate = ::regenerate,
+                        onContinue = ::continueGeneration,
+                        editing = editingId != null,
+                        onEdit = ::beginEdit,
+                        onCancelEdit = ::cancelEdit,
                         onAttach = { attachLauncher.launch(arrayOf("text/*", "application/json", "application/xml", "application/octet-stream")) },
                         onMic = ::startMic,
                         onNewChat = ::newChat,
@@ -1126,6 +1171,10 @@ private fun ChatScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: () -> Unit,
+    editing: Boolean,
+    onEdit: (String) -> Unit,
+    onCancelEdit: () -> Unit,
     onAttach: () -> Unit,
     onMic: () -> Unit,
     onNewChat: () -> Unit,
@@ -1145,6 +1194,13 @@ private fun ChatScreen(
 
     // Always keep the newest message / streaming text in view (also when the keyboard opens).
     LaunchedEffect(Unit) { snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) } }
+    // Edit starts: put the cursor in the box.
+    LaunchedEffect(editing) {
+        if (editing) {
+            try { focus.requestFocus() } catch (_: Throwable) { }
+            keyboard?.show()
+        }
+    }
     // After sending, keep the keyboard open and the cursor in the box.
     LaunchedEffect(sendTick) {
         if (sendTick > 0) {
@@ -1235,7 +1291,17 @@ private fun ChatScreen(
                             }
                         }
                         Spacer(Modifier.height(5.dp))
-                        Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
+                        Row(Modifier.padding(end = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!generating) {
+                                IconButtonDsh(Icons.Outlined.ContentCopy, "Copy message", {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    onToast("Copied")
+                                }, 32, Dsh.hint)
+                                IconButtonDsh(Icons.Filled.Edit, "Edit message", { onEdit(message.id) }, 32, Dsh.hint)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp)
+                        }
                     }
                 } else {
                     val pending = message.text.isEmpty() && generating && message.id == lastAssistantId
@@ -1246,13 +1312,14 @@ private fun ChatScreen(
                         }
                         Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
                         if (!pending && message.text.isNotEmpty()) {
-                            Row(Modifier.padding(start = 48.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.padding(start = 48.dp, top = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SmallAction(Icons.Outlined.ContentCopy, "Copy") {
                                     clipboard.setText(AnnotatedString(message.text))
                                     onToast("Copied")
                                 }
                                 if (message.id == lastAssistantId && !generating) {
                                     SmallAction(Icons.Filled.Refresh, "Regenerate") { onRegenerate() }
+                                    if (!message.text.startsWith("⚠️")) SmallAction(Icons.Filled.PlayArrow, "Continue") { onContinue() }
                                 }
                             }
                         }
@@ -1266,6 +1333,18 @@ private fun ChatScreen(
                     CircularProgressIndicator(color = Dsh.orange, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(status, color = Dsh.hint, fontSize = 13.sp)
+                }
+            }
+            if (editing) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(Dsh.softOrange)
+                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Edit, null, tint = Dsh.accentText, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Message edit ho raha hai", color = Dsh.accentText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+                    IconButtonDsh(Icons.Filled.Close, "Cancel edit", onCancelEdit, 30, Dsh.accentText)
                 }
             }
             if (attachName != null) {
