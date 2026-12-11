@@ -11,7 +11,10 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -27,11 +30,15 @@ object Llm {
 
     private var engine: Engine? = null
 
+    /** Only one of load / unload / generate touches the native engine at a time (prevents crash on unload while replying). */
+    private val gate = Mutex()
+
     suspend fun load(ctx: Context, module: ModuleInfo, file: File) {
         if (!file.exists()) throw IllegalStateException("Model file nahi mili: ${file.name}")
         loadingId = module.id
         try {
-            withContext(Dispatchers.Default) {
+            gate.withLock {
+              withContext(Dispatchers.Default) {
                 closeEngine()
                 val e = Engine(
                     EngineConfig(
@@ -42,6 +49,7 @@ object Llm {
                 )
                 e.initialize()
                 engine = e
+              }
             }
             loadedId = module.id
         } catch (t: Throwable) {
@@ -52,8 +60,8 @@ object Llm {
         }
     }
 
-    fun unload() {
-        closeEngine()
+    suspend fun unload() {
+        gate.withLock { closeEngine() }
     }
 
     private fun closeEngine() {
@@ -87,6 +95,7 @@ object Llm {
         system: String,
         onToken: (String) -> Unit
     ) {
+        gate.withLock {
         val e = engine ?: throw IllegalStateException("Module load nahi hai")
         withContext(Dispatchers.Default) {
             val initial = clean(history).map { (user, text) ->
@@ -98,11 +107,17 @@ object Llm {
                 samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.8)
             )
             e.createConversation(config).use { conversation ->
-                conversation.sendMessageAsync(prompt).collect { message ->
-                    val piece = message.toString()
-                    withContext(Dispatchers.Main.immediate) { onToken(piece) }
+                try {
+                    conversation.sendMessageAsync(prompt).collect { message ->
+                        val piece = message.toString()
+                        withContext(Dispatchers.Main.immediate) { onToken(piece) }
+                    }
+                } catch (c: CancellationException) {
+                    try { conversation.cancelProcess() } catch (_: Throwable) { }
+                    throw c
                 }
             }
+        }
         }
     }
 }

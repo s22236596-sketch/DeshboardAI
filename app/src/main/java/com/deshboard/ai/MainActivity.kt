@@ -385,7 +385,7 @@ private fun DeshboardApp() {
     }
     fun unloadModule() {
         if (generating) stopGeneration()
-        Llm.unload()
+        scope.launch { Llm.unload() }
     }
     fun deleteModule(id: String) {
         val m = modules.firstOrNull { it.id == id } ?: return
