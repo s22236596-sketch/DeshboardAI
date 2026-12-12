@@ -516,3 +516,21 @@ User ke chat me dikhe bugs aur unka haal:
 4. "Termux download karo" -> link + download shuru; "3 no line save karo" / "github link pe le jao".
 5. "Mujhe 10 baje khana yaad rakhna" -> Clock me alarm.
 6. Sone ka bhav (R6-4) ab bhi unverified.
+
+## Round 10 (13 Dec) - link / download page (0.5.0, versionCode 17)
+
+User chat: "Qwen ka 0.5b ka llm dwonlod link do" -> permission poochi; "Haa" -> sirf "check karta hoon"; "Karo" -> Replete fine-tune ka /blob/ link; "Dwonlod page" -> "kaunsa platform?".
+
+Wajah aur fix:
+- R10-1 4 se chhote message ("Haa") par tools off -> confirmation pichla sawal saath le jata hai (Gate.pending).
+- R10-2 AI sawal/wada karke ruk jata tha, ya galat tool -> app finder chalata hai, jawab AI likhta hai.
+- R10-3 app ka chipkaya vaakya "Seedhi file link mil jaye to..." hataya.
+- R10-4 "dwonlod" jaisi spelling.
+- R10-5 .gguf/.litertlm/.onnx/.bin file maane hi nahi jate the.
+- R10-6 300 MB se badi file download nahi hoti thi -> Android DownloadManager.
+- R10-7 Generic finder web/Hub.kt: Hugging Face + Ollama (models), GitHub releases (apps); download page + seedhi file; /blob/ -> /resolve/.
+- R10-8 "gemma 3 1b gguf" par Gemma 4 ke link; "qwen download karo" ko APK samajhna.
+- R10-9 AI link na likhe to app neeche jod deta hai.
+
+Test: unit + live 97 tests, fail 0, skip 0. Live: Qwen/Llama/SmolLM/Gemma/Phi/DeepSeek/TinyLlama/Termux/NewPipe ke link HTTP 200.
+Baaki: phone par asli chat test (adb band tha), badi file download phone par verify.

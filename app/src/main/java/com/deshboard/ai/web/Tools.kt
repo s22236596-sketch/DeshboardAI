@@ -26,11 +26,45 @@ class WebTools(
     val evidence: Evidence,
     private val allowDownload: Boolean,
     private val http: Http = Http(),
+    private val earlier: List<String> = emptyList(),
     private val onChange: () -> Unit = {}
 ) {
+    private val pages = LinkedHashMap<String, String>() // download page url -> label
+    private val files = LinkedHashMap<String, String>() // direct file url -> name
+
+    fun hasLinks(): Boolean = pages.isNotEmpty() || files.isNotEmpty()
+
+    /** True when [answer] shows none of the download pages or files that were found. */
+    fun missingLinks(answer: String): Boolean = pages.keys.ifEmpty { files.keys }.let { all -> all.isNotEmpty() && all.none { it in answer } }
+
+    /** The found links as clickable lines, for a reply in which the model left them out. */
+    fun linkBlock(): String = buildString {
+        if (pages.isNotEmpty()) append("Download page:\n").append(pages.entries.joinToString("\n") { "- [${it.value}](${it.key})" })
+        if (files.isNotEmpty()) append("\n\nSeedhi file:\n").append(files.entries.take(3).joinToString("\n") { "- [${it.value}](${it.key})" })
+    }.trim()
+
+    /** Cards, source chips and the short text for the model. */
+    private fun report(f: Hub.Found): String {
+        f.pages.forEach { pages[it.url] = it.label; evidence.cite(it.url, it.label, "") }
+        f.files.forEach { files[it.url] = it.name }
+        evidence.addDownloads(f.files.map { DownloadItem(it.name, it.url, it.name.substringAfterLast('.', "").lowercase(), it.size, Urls.host(it.url)) })
+        onChange()
+        return buildString {
+            if (f.note.isNotEmpty()) append(f.note).append('\n')
+            append("Download page:\n")
+            f.pages.forEach { append("- ").append(it.label).append(": ").append(it.url).append('\n') }
+            if (f.files.isNotEmpty()) append("Direct files (pehli wali recommended):\n")
+            f.files.forEach { append("- ").append(it.name).append(if (it.size > 0) " (${mb(it.size)})" else "").append(": ").append(it.url).append('\n') }
+            append(if (allowDownload && f.files.isNotEmpty()) "User ne download bola hai: pehli file par download_file(url) chalao."
+            else "Jawab me download page aur seedhi file ke link markdown me likho. Koi sawal mat poochho.")
+        }
+    }
+
     private class Pg(val url: String, val title: String, val pages: List<String>, val data: PageData?)
 
     private val cache = HashMap<String, Pg>()
+
+    private val FILLER = "ka ki ke ko do de na dedo karo kar link page download dwonlod mujhe please se wala batao bhejo".split(' ').toSet()
 
     private val APPISH = Regex("\\b(apk|app|android)\\b", RegexOption.IGNORE_CASE)
 
@@ -274,11 +308,21 @@ class WebTools(
     private fun looksLikeUrl(t: String): Boolean = t.contains("://") || t.startsWith("www.", ignoreCase = true)
 
     private fun findDownloads(a: JSONObject): String {
-        val t = a.str("query").ifBlank { a.str("url") }
-        if (t.isBlank()) throw ToolError("Kya download dhundna hai? query ya page URL do.")
+        val asked = a.str("query").ifBlank { a.str("url") }
+        if (asked.isBlank()) throw ToolError("Kya download dhundna hai? query ya page URL do.")
+        // "gguf page" alone means nothing: take the subject from the earlier question.
+        val t = if (looksLikeUrl(asked)) Hub.direct(asked) else Hub.topic(asked, earlier)
         // The user gave a direct file link: no search needed. If they also said "download", just save it.
         val direct = if (looksLikeUrl(t)) Urls.clean(t)?.takeIf { Readable.fileExt(it) != null || Readable.isImageUrl(it) } else null
         if (direct != null && allowDownload) return downloadFile(JSONObject().put("url", direct))
+
+        if (direct == null && !looksLikeUrl(t)) {
+            // Models and open-source apps: ask the site itself instead of guessing from search snippets.
+            val hub = step("files", "Official download page dhoondh raha hoon: ${t.take(45)}") {
+                Hub.want(t)?.let { Hub.model(it, http) } ?: if (Hub.want(t) == null) Hub.app(t, http) else null
+            }
+            if (hub != null) return report(hub)
+        }
 
         val found = ArrayList<Pair<String, String>>() // url to label
         step("files", "Finding downloads: ${t.take(50)}") {
@@ -289,11 +333,14 @@ class WebTools(
                 load(url).data?.files?.take(8)?.forEach { found.add(it.url to it.text) }
             } else {
                 val r = try {
-                    tavily().search("$t download", maxResults = 6, answer = false)
+                    tavily().search(t.split(Regex("\\s+")).filter { it.lowercase() !in FILLER }.joinToString(" ") + " official download page", maxResults = 6, answer = false)
                 } catch (e: ToolError) {
                     if (!APPISH.containsMatchIn(t)) throw e
                     Tavily.SearchResult("", emptyList(), emptyList())
                 }
+                // The maker's own page is the download page even when it holds no plain file link.
+                val tokens = Pick.tokens(t)
+                r.hits.filter { Pick.isTrustedApp(DownloadItem("", it.url, ""), tokens) }.take(3).forEach { pages[it.url] = it.title.take(70) }
                 r.hits.filter { Readable.fileExt(it.url) != null }.forEach { found.add(it.url to it.title) }
                 for (h in r.hits.filter { Readable.fileExt(it.url) == null }.take(3)) {
                     if (found.size >= 8) break
@@ -314,12 +361,20 @@ class WebTools(
             FDroid.find(t, abi, http)?.let { items = listOf(it) + items }
         }
         evidence.addDownloads(items)
+        items.forEach { files[it.url] = it.name }
+        if (direct == null && !looksLikeUrl(t) && APPISH.containsMatchIn(t)) {
+            val name = Pick.tokens(t).joinToString(" ")
+            if (name.isNotBlank()) pages["https://play.google.com/store/search?q=" + java.net.URLEncoder.encode(name, "UTF-8") + "&c=apps"] = "Play Store par $name"
+        }
+        pages.forEach { (url, label) -> evidence.cite(url, label, "") }
         onChange()
         if (items.isEmpty()) {
-            return "Koi bharosemand seedhi download link nahi mili jo \"${t.take(60)}\" se match karti ho. " +
-                "User ko batao ki official website ya Play Store / F-Droid se lein; third-party store ke installer mat batao."
+            if (pages.isEmpty()) return "\"${t.take(60)}\" ka koi bharosemand download page nahi mila. User ko saaf batao; third-party store mat batao."
+            return "Seedhi file nahi mili, par download page ye hain:\n" + pages.entries.joinToString("\n") { "- ${it.value}: ${it.key}" } +
+                "\nJawab me ye link markdown me likho."
         }
         return buildString {
+            if (pages.isNotEmpty()) append("Download page:\n").append(pages.entries.joinToString("\n") { "- ${it.value}: ${it.key}" }).append('\n')
             append(items.size).append(" download link mile (cards user ko dikh rahe hain):\n")
             items.forEachIndexed { i, d ->
                 append(i + 1).append(". ").append(d.name).append(" (").append(d.ext.ifBlank { "file" })
@@ -376,6 +431,7 @@ class WebTools(
         evidence.putDownload(item)
         onChange()
         val install = if (item.ext.equals("apk", true)) "\nInstall karne ke liye file par tap karo." else ""
+        if (item.saved.startsWith(Downloader.RUNNING)) return "${item.saved}\nSize: ${mb(item.size)}. Badi file hai, progress notification me dekho.$install"
         return "✅ Download ho gayi: ${item.name} (${mb(item.size)})\nJagah: ${item.saved}$install"
     }
 
@@ -394,11 +450,14 @@ class WebTools(
         findDownloads(JSONObject().put("query", topic))
         val found = Evidence.parse(evidence.toJson()).downloads
         when {
+            found.isEmpty() && pages.isNotEmpty() -> "Seedhi file nahi mili, isliye kuch download nahi kiya.\n\n" + linkBlock()
             found.isEmpty() -> "\"$topic\" ki koi bharosemand seedhi file link nahi mili, isliye kuch download nahi kiya. " +
                 "Official website, F-Droid ya Play Store se lo." +
                 (FDroid.known(Pick.tokens(topic))?.let { "\n${it.first} ka official F-Droid page: ${it.second}" } ?: "")
             found.size == 1 && found[0].saved.isBlank() -> savedReply(found[0].url)
             found.size == 1 -> "✅ Download ho gayi: ${found[0].name}\nJagah: ${found[0].saved}"
+            // Versions of one model: the first one is the recommended file.
+            Hub.want(topic) != null -> savedReply(found[0].url) + "\n\n" + linkBlock()
             else -> "${found.size} files mili hain (neeche cards). Jo chahiye uske card par Download dabao."
         }
     } catch (e: Exception) {
@@ -412,12 +471,13 @@ class WebTools(
         }
         val c = ctx ?: throw ToolError("Download abhi available nahi hai.")
         val raw = a.str("url")
-        val url = Urls.clean(raw) ?: throw ToolError("Download link sahi nahi hai.")
+        val url = Urls.clean(raw)?.let { Hub.direct(it) } ?: throw ToolError("Download link sahi nahi hai.")
         val item = step("download", "Downloading ${Urls.fileName(url).ifBlank { Urls.host(url) }.take(40)}", url) {
             Downloader.save(c, url, http)
         }
         evidence.putDownload(item)
         onChange()
+        if (item.saved.startsWith(Downloader.RUNNING)) return "Badi file hai, download shuru ho gaya (abhi poora nahi hua): ${item.name}. ${item.saved}. Progress notification me hai."
         return "File save ho gayi: ${item.name} (${mb(item.size)}). Location: ${item.saved}. User ko bata do."
     }
 
@@ -486,8 +546,8 @@ class WebTools(
                 listOf(urlParam(), Triple("filter", "string", "Optional word the link text or address must contain")), listOf("url"), this::pageLinks),
             Fn("search_images", "Find pictures for the user. They are shown in the chat automatically.",
                 listOf(Triple("query", "string", "What the pictures should show")), listOf("query"), this::searchImages),
-            Fn("find_downloads", "Find direct download links (apk, pdf, zip, ...) for a topic or on a page. Shows download cards; does NOT download.",
-                listOf(Triple("query", "string", "What to look for, or a page URL")), listOf("query"), this::findDownloads),
+            Fn("find_downloads", "Get the official download page and direct file links of an AI model (GGUF / LLM), an app (apk) or any file. Use for every request for a link or download page. Does NOT download.",
+                listOf(Triple("query", "string", "Full name with version and size, for example qwen 0.5b gguf, or a page URL")), listOf("query"), this::findDownloads),
             Fn("download_file", "Download a file to the phone. Use ONLY when the user clearly asked you to download it.",
                 listOf(urlParam("Direct file URL")), listOf("url"), this::downloadFile),
             Fn("calculate", "Calculate a maths expression exactly. Always use this for arithmetic. Supports + - * / ^ ( ) % sqrt.",

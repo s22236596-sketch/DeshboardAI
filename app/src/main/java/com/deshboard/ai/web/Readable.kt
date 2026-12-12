@@ -25,7 +25,8 @@ object Readable {
     private val FILE_EXT = setOf(
         "pdf", "zip", "rar", "7z", "tar", "gz", "tgz", "apk", "xapk", "apks", "aab", "exe", "msi", "dmg", "deb", "rpm", "iso", "jar",
         "mp3", "wav", "flac", "aac", "m4a", "ogg", "mp4", "mkv", "webm", "avi", "mov", "3gp",
-        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "csv", "epub", "mobi", "azw3"
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "csv", "epub", "mobi", "azw3",
+        "gguf", "litertlm", "tflite", "onnx", "safetensors", "task", "bin", "appimage", "xz", "bz2", "zst", "whl", "ttf", "otf", "srt"
     )
 
     private val BLOCK = setOf(

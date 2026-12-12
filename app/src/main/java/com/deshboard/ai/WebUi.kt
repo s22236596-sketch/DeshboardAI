@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.deshboard.ai.web.DownloadItem
+import com.deshboard.ai.web.Downloader
 import com.deshboard.ai.web.Evidence
 import com.deshboard.ai.web.Http
 import com.deshboard.ai.web.Source
@@ -475,7 +476,7 @@ internal fun DownloadCards(msgId: String, items: List<DownloadItem>) {
                 Column(Modifier.weight(1f)) {
                     Text(d.name, color = Dsh.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = listOf(sizeText(if (saved && d.size > 0) d.size else d.size), d.from).filter { it.isNotBlank() }.joinToString("  ·  ")
-                    Text(if (saved) "Saved: ${d.saved}" else sub, color = if (saved) Dsh.greenText else Dsh.hint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (saved) if (d.saved.startsWith(Downloader.RUNNING)) d.saved else "Saved: ${d.saved}" else sub, color = if (saved) Dsh.greenText else Dsh.hint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (st != null && st.error.isNotEmpty()) {
                         Text(st.error, color = Dsh.deleteText, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }

@@ -23,6 +23,16 @@ object Polish {
         "(\\b(main|mai)\\b[^.!?\\n]*\\bdownload\\b[^.!?\\n]*\\b(nahi|nahin|nhi)\\b[^.!?\\n]{0,20}\\b(sakt|paa?t)|\\b(main|mai)\\b[^.!?\\n]*\\bdownload (nahi|nahin|nhi) kar (sakt|paa?t|paung)|\\bI (can(no|')t|am (not able|unable) to) (directly )?download)",
         RegexOption.IGNORE_CASE
     )
+    private val ASKS = Regex(
+        "kya (tum|aap)\\b[^?\\n]*\\b(search|dhoond\\w*|dhund\\w*|check|khol\\w*)[^?\\n]*\\?|" +
+            "\\b(search|dhoondh?|check) (karun|karoon|karu|kar du|kar doon)\\b|\\b(kaunsa|kaunse|kis) (platform|tarika|tarike|jagah)\\b|" +
+            "\\bdownload karna chahte\\b|\\b(check|search) (karta|karti) (hoon|hu)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** The model asked for permission or only promised, instead of doing the job. */
+    fun stalls(text: String): Boolean = ASKS.containsMatchIn(text) || (text.length < 250 && PROMISE.containsMatchIn(text.trim()))
+
     private val CANT_WEB = Regex(
         "((search|internet|browse)[^.!?\\n]*\\b(nahi|nahin|nhi) (kar (sakt|paa?t|paung)|sakt)|\\bI (can(no|')t|am (not able|unable) to) (directly )?(browse|search|access the internet))",
         RegexOption.IGNORE_CASE
@@ -31,7 +41,6 @@ object Polish {
     /** The model claims it cannot go online although web tools are on: the app then searches by itself. */
     fun webRefusal(text: String): Boolean = CANT_WEB.containsMatchIn(text)
 
-    const val CAN_DOWNLOAD = "Seedhi file link mil jaye to app use Downloads folder me save kar sakta hai."
     const val NOTHING = "Ye jaankari abhi nahi mil payi. Sawal thoda saaf karke dobara poochho."
 
     /** Splits after ., ! or ? followed by a space, and at line breaks; joining the pieces gives the text back. */
@@ -50,13 +59,12 @@ object Polish {
     }
 
     private fun fixSentences(part: String): String {
-        var replaced = false
         return sentences(part).joinToString("") { s ->
             val tail = s.takeLastWhile { it.isWhitespace() }
             val body = s.dropLast(tail.length)
             when {
                 body.isBlank() -> s
-                CANT_DOWNLOAD.containsMatchIn(body) -> if (replaced) "" else CAN_DOWNLOAD.also { replaced = true } + tail
+                CANT_DOWNLOAD.containsMatchIn(body) -> ""
                 WAIT.containsMatchIn(body) || PROMISE.containsMatchIn(body) -> if ('\n' in tail) tail else ""
                 else -> s
             }

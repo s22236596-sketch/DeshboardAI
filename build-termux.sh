@@ -7,4 +7,4 @@ cd "$(dirname "$0")"
 export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
 gradle :app:assembleDebug --no-daemon --console=plain "$@"
 APK=app/build/outputs/apk/debug/app-debug.apk
-cp "$APK" /sdcard/Download/DeshboardAI-0.4.9-debug.apk 2>/dev/null && echo "Copied: /sdcard/Download/DeshboardAI-0.4.9-debug.apk" || echo "APK: $APK"
+cp "$APK" /sdcard/Download/DeshboardAI-0.5.0-debug.apk 2>/dev/null && echo "Copied: /sdcard/Download/DeshboardAI-0.5.0-debug.apk" || echo "APK: $APK"

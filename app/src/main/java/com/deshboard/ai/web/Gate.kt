@@ -50,7 +50,8 @@ object Gate {
      * True only for a clear, positive request to save a file ("ye apk download karo", "please download it").
      * False for negations, how-to questions and "just give me the download link".
      */
-    fun allowDownload(text: String): Boolean {
+    fun allowDownload(message: String): Boolean {
+        val text = Actions.fix(message)
         if (!DL.containsMatchIn(text)) return false
         for (c in clauses(text)) {
             if (!DL.containsMatchIn(c)) continue
@@ -94,7 +95,7 @@ object Gate {
     fun directFileUrl(text: String): String? {
         if (!allowDownload(text)) return null
         for (m in URL_IN_TEXT.findAll(text)) {
-            val u = Urls.clean(m.value) ?: continue
+            val u = Urls.clean(m.value)?.let { Hub.direct(it) } ?: continue
             if (Readable.fileExt(u) != null || Readable.isImageUrl(u)) return u
         }
         return null
@@ -112,7 +113,7 @@ object Gate {
 
     /** A short command made only of pointing words: "ab isko download karo", "download kar do ye file". No app or topic in it. */
     fun isBareCommand(text: String, knownName: String = ""): Boolean {
-        val w = words(URL_IN_TEXT.replace(text, " "))
+        val w = words(URL_IN_TEXT.replace(Actions.fix(text), " "))
         val known = knownName.lowercase()
         return w.size <= 8 && w.all { it in FILLER || DL.containsMatchIn(it) || (it.length >= 3 && it in known) }
     }
@@ -127,7 +128,7 @@ object Gate {
     fun followUpDownload(text: String, lastCardUrl: String?): String? =
         if (lastCardUrl != null && isFollowUpDownload(text, lastCardUrl)) lastCardUrl else null
 
-    private val FILEISH = Regex("\\b(download|downlod|apk|pdf|zip|app|file|software|setup|installer)\\b", RegexOption.IGNORE_CASE)
+    private val FILEISH = Regex("\\b(download|downlod|dwonlod|apk|pdf|zip|app|file|software|setup|installer|llm|gguf|model|link)\\b", RegexOption.IGNORE_CASE)
     private val APPISH = Regex("\\b(apk|app|android)\\b", RegexOption.IGNORE_CASE)
 
     /**
@@ -137,6 +138,7 @@ object Gate {
     fun downloadTopic(earlierUserMessages: List<String>): String? {
         val m = earlierUserMessages.asReversed().filter { !isBareCommand(it) }.take(2).firstOrNull { FILEISH.containsMatchIn(it) } ?: return null
         URL_IN_TEXT.find(m)?.let { return Urls.clean(it.value) }
+        if (Hub.want(m) != null) return m // splitting into words would lose the size ("0.5b")
         val t = Pick.tokens(m)
         if (t.isEmpty()) return null
         val kind = when {
@@ -145,6 +147,42 @@ object Gate {
             else -> ""
         }
         return t.joinToString(" ") + kind
+    }
+
+    private val CONFIRM = Regex(
+        "^((haa+n?|han|ha|ji|yes|yep|ok(ay)?|theek|thik|hai|sure|bilkul|zaroor|chalo|accha|acha|karo|kardo|krdo|kro|kar|de|do|dedo|" +
+            "dijiye|kijiye|please|pls|bhai|yaar|yrr|search)[\\s,.!]*)+$",
+        RegexOption.IGNORE_CASE
+    )
+    private val OFFER = Regex(
+        "\\b(search|check|dhoond\\w*|dhundh?\\w*|khol\\w*|bata\\w*|download|read|padh\\w*)\\b[^.!?\\n]*" +
+            "\\b(karun|karoon|karu|karta hoon|karti hoon|karunga|sakta hoon|chahte|chahoge|raha hoon|bataun)\\b|" +
+            "\\b(kya (tum|aap)|kaunsa|kis)\\b[^?\\n]*\\?",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "Haa", "Karo", "ok do": says yes to what the assistant just offered. */
+    fun isConfirm(text: String): Boolean = text.trim().length <= 30 && CONFIRM.matches(text.trim())
+
+    /** The last reply asked for permission or only promised to do something. */
+    fun offered(reply: String): Boolean = OFFER.containsMatchIn(reply)
+
+    /** The question a bare "haa" is saying yes to: the newest earlier message that names something. */
+    fun pending(text: String, lastReply: String?, earlier: List<String>): String? {
+        if (lastReply == null || !isConfirm(text) || !offered(lastReply)) return null
+        val asked = earlier.filter { it != text && !isConfirm(it) }
+        val last = asked.lastOrNull() ?: return null
+        return Hub.topic(last, asked.dropLast(1))
+    }
+
+    private val LINK_ASK = Regex("\\b(link|links|url|download page|gguf)\\b", RegexOption.IGNORE_CASE)
+    private val CODE_ASK = Regex("\\b(code|script|program|python|html|kotlin|java|kaise|how to)\\b", RegexOption.IGNORE_CASE)
+
+    /** The user wants a link or download page, so an answer without any tool result is not good enough. */
+    fun wantsLink(message: String, topic: String = message): Boolean {
+        val t = Actions.fix(message)
+        if (URL_IN_TEXT.containsMatchIn(t) || CODE_ASK.containsMatchIn(t) || forbidsWeb(t)) return false
+        return LINK_ASK.containsMatchIn(t) || (DL.containsMatchIn(t) && Hub.want(topic) != null)
     }
 
     private val NEEDS_WEB = Regex(

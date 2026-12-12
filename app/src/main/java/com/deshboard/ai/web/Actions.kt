@@ -13,7 +13,7 @@ object Actions {
     private val I = RegexOption.IGNORE_CASE
     private fun re(p: String) = Regex(p, I)
 
-    fun fix(t: String) = t.replace(re("""\b(dwonlod|downlod|donwload|dwnload|dawnload)\b"""), "download").replace(re("""\bksro\b"""), "karo")
+    fun fix(t: String) = t.replace(re("""\b(dwonlod|dwonload|downlod|downlode|donwload|donwlod|dwnload|dwnlod|dawnload|dawnlod|donload|donlod|dowload|dowlod|downlaod|doanload)\b"""), "download").replace(re("""\bksro\b"""), "karo")
 
     fun alarm(t: String, nowH: Int, nowM: Int): Alarm? {
         if (!re("""yaad (rakh|dila)|remind|alarm""").containsMatchIn(t)) return null
@@ -80,7 +80,7 @@ object Actions {
     }
 
     fun appToGet(t: String): String? {
-        if ("://" in t || !Gate.allowDownload(t)) return null
+        if ("://" in t || !Gate.allowDownload(t) || Hub.want(t) != null) return null
         val w = re("[a-z0-9]+").findAll(t.lowercase()).map { it.value }.toList()
         val name = w - "download karo kar kr kardo krdo do de dena please plz mujhe apk app ka ko latest bhai yaar ek mere liye".split(' ').toSet()
         val no = "isko ise ye yeh wo woh usko file pdf link image photo video song gana gemma it this that ab haan page model".split(' ')

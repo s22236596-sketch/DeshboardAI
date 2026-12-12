@@ -18,6 +18,8 @@ object Models {
     private val WANT = Regex("""\b(download|dwonlod|downlod|link|lagau\w*|lagana)\b""", I)
     private val LAGA = Regex("""\b(lagau\w*|lagana)\b""", I)
     private val OTHER = Regex("""\b(news|khabar|paper|blog)\b""", I)
+    // Only the two files this app ships links for; "gemma 3 1b gguf" must be searched, not answered with Gemma 4.
+    private val ANOTHER = Regex("""\b(gguf|ollama|qwen|llama|phi|mistral|deepseek|smollm)|gemma[- ]?[123](?!\s?b)\b|\b(270m|1\s?b|3\s?b|12\s?b|27\s?b|31\s?b)\b""", I)
 
     private fun size(t: String): List<M>? = when {
         Regex("""\be?4\s?b\b""", I).containsMatchIn(t) -> listOf(E4B)
@@ -26,7 +28,7 @@ object Models {
     }
 
     fun pick(text: String, earlier: List<String>): List<M>? {
-        if (!WANT.containsMatchIn(text) || OTHER.containsMatchIn(text) || "://" in text) return null
+        if (!WANT.containsMatchIn(Actions.fix(text)) || OTHER.containsMatchIn(text) || "://" in text || ANOTHER.containsMatchIn(text)) return null
         val before = earlier.lastOrNull { GEMMA.containsMatchIn(it) }
         if (!GEMMA.containsMatchIn(text) && (before == null || !(LAGA.containsMatchIn(text) || Gate.isBareCommand(text)))) return null
         return size(text) ?: before?.let { size(it) } ?: listOf(E2B, E4B)

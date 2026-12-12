@@ -88,7 +88,7 @@ class PolishTest {
     @Test fun falseRefusalIsReplaced() {
         val out = Polish.reply("Main seedha link nahi de sakta kyunki main koi file download nahi kar sakta. VLC ki site dekho.")
         assertFalse(out, out.contains("download nahi kar sakta"))
-        assertTrue(out, out.contains(Polish.CAN_DOWNLOAD) && out.contains("VLC ki site dekho."))
+        assertEquals("VLC ki site dekho.", out)
     }
 
     @Test fun codeBlocksStay() {

@@ -154,6 +154,7 @@ import com.deshboard.ai.web.Tavily
 import com.deshboard.ai.web.ToolError
 import com.deshboard.ai.web.Links
 import com.deshboard.ai.web.Polish
+import com.deshboard.ai.web.Hub
 import com.deshboard.ai.web.WebTools
 import com.deshboard.ai.web.Title
 
@@ -264,6 +265,8 @@ private fun webPrompt(): String {
         "- For pictures call search_images; they appear in the chat by themselves, so never paste image links.\n" +
         "- If the user only wants links, or says not to download, write each link as markdown [short name about this chat topic](URL); cards are only a bonus.\n" +
         "- If a tool Error says there is no internet / DNS failure, tell the user their phone has no internet connection right now.\n" +
+        "- For any link, download page, AI model (GGUF / LLM) or app, call find_downloads at once with the full name and size. " +
+        "Never ask which platform or whether you should search; just do it and give the download page link and the direct link.\n" +
         "- To offer downloads call find_downloads. Call download_file ONLY when the user clearly asks you to download. If the user says not to download, never call it.\n" +
         "- Never announce a tool call or ask the user to wait: nothing runs after your reply ends. Call the tool first, then answer.\n" +
         "- Never write tool names or things like [search_images] in the answer, and do not say \"I searched\"; just give the answer.\n" +
@@ -547,7 +550,12 @@ private fun DeshboardApp() {
         val app = if (resumeId == null && webOn) Actions.appToGet(norm) else null
         val newName = if (resumeId == null && alarm == null) Actions.name(norm) else null
         val handled = alarm != null || fromReply != null || app == "termux" || newName != null
-        val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
+        val earlier = history.filter { it.fromUser && it.text != prompt }.takeLast(5).map { it.text }
+        // "Haa" / "Karo" after an offer carries the earlier question (and needs the tools again).
+        val pending = if (resumeId == null) Gate.pending(norm, prevMsg?.text, earlier) else null
+        val topic = pending ?: Hub.topic(norm, earlier)
+        val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null &&
+            (pending != null || Gate.wantsTools(prompt, prompt.startsWith("File \"")))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
@@ -559,7 +567,7 @@ private fun DeshboardApp() {
         // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
         val trackEv = useTools || directUrl != null || lookUp != null
-        val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
+        val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(pending ?: prompt), earlier = earlier + (pending ?: norm)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
         val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
         val system = systemPrompt(hinglish, userName) + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
@@ -613,6 +621,8 @@ private fun DeshboardApp() {
                 statusText = ""
                 touchModule(module.id)
                 var effectivePrompt = if (make) prompt + MakeFile.HINT else prompt
+                if (pending != null && useTools) effectivePrompt = prompt + "\n\n(User ne haan kaha. Unka asli sawal: \"" + pending.take(300) +
+                    "\". Dobara mat poochho, abhi tool chalakar poora jawab do.)"
                 if (directUrl != null && tools != null) {
                     statusText = "File download ho rahi hai…"
                     val res = withContext(Dispatchers.IO) { tools.downloadNow(directUrl) }
@@ -629,12 +639,19 @@ private fun DeshboardApp() {
                     if (stream) setReply(replyId, shown())
                 }
                 val leak = ToolLeak.parse(acc.toString())
-                if (useTools && tools != null && (leak != null || (!ev.ranTools() && Polish.webRefusal(acc.toString())))) {
+                val linkAsk = Gate.wantsLink(pending ?: norm, topic)
+                // The model gets the first chance to use a tool. If it only asked, promised or refused, the search is
+                // run for it and the model writes the answer from the real results.
+                // A model / app link must come from the finder: a plain web search once gave a random fine-tune.
+                val finder = linkAsk && (Hub.want(topic) != null || Regex("download|apk", RegexOption.IGNORE_CASE).containsMatchIn(Actions.fix(pending ?: norm)))
+                if (useTools && tools != null && (leak != null || (finder && !tools.hasLinks()) || (!ev.ranTools() &&
+                        (linkAsk || pending != null || Polish.webRefusal(acc.toString()) || Polish.stalls(acc.toString()))))) {
                     statusText = "Internet par dhoondh raha hoon…"
-                    val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest(leak?.first ?: "web_search", org.json.JSONObject().put(leak?.second ?: "query", leak?.third ?: prompt)) }.getOrElse { "Error: " + it.message } }
+                    val name = leak?.first ?: if (finder) "find_downloads" else "web_search"
+                    val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest(name, org.json.JSONObject().put(leak?.second ?: "query", leak?.third ?: topic)) }.getOrElse { "Error: " + it.message } }
                     statusText = ""
                     acc.setLength(0)
-                    Llm.generate(pairs, prompt + "\n\n(App ne internet search kar diya hai. Sirf in results se jawab do, koi tool call mat karo:\n" + found.take(3000) + ")", system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
+                    Llm.generate(pairs, prompt + "\n\n(Sawal: " + topic.take(300) + ". Internet search ho chuka hai. Sirf in results se poora jawab do, koi sawal mat poochho, koi tool call mat karo:\n" + found.take(3000) + ")", system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
                         acc.append(piece)
                         if (stream) setReply(replyId, shown())
                     }
@@ -645,7 +662,9 @@ private fun DeshboardApp() {
                     answer = Links.clean(answer, tools.knownUrls() + ev.urls() + said.flatMap { Links.find(it) + Links.bareDomains(it) })
                     if (answer.contains("(link confirm nahi hua)") && ev.sourceCount() > 0) answer += "\n\n(Asli links neeche Sources me hain.)"
                 }
-                if (useTools) answer = Polish.reply(answer)
+                if (useTools) answer = Hub.fixAnswer(Polish.reply(answer))
+                // Links the model left out are added, so a link request never ends without one.
+                if (tools != null && tools.missingLinks(answer)) answer = (if (answer == Polish.NOTHING) "" else answer + "\n\n") + tools.linkBlock()
                 if (make) MakeFile.extract(answer, prompt)?.let { b -> answer += "\n\n" + withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, b) } }
                 setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")

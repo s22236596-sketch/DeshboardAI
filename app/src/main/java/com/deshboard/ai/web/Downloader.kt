@@ -51,13 +51,13 @@ object Downloader {
      * (private address, too big, HTML page instead of a file, network error).
      */
     fun save(ctx: Context, url: String, http: Http = Http(), onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): DownloadItem {
-        val clean = Urls.clean(url) ?: throw ToolError("Download link sahi nahi hai.")
+        val clean = Urls.clean(url)?.let { Hub.direct(it) } ?: throw ToolError("Download link sahi nahi hai.")
         return http.stream(clean, timeoutMs = 25_000) { meta, body ->
             if (meta.mime == "text/html" || meta.mime == "application/xhtml+xml") {
                 throw ToolError("Ye link file nahi, ek web page hai. Page me se asli download link dhundna padega.")
             }
-            if (meta.length > MAX_BYTES) throw ToolError("File bahut badi hai (${meta.length / (1024 * 1024)} MB). Limit ${MAX_BYTES / (1024 * 1024)} MB.")
             val name = nameFor(meta.disposition, meta.url, meta.mime)
+            if (meta.length > MAX_BYTES) return@stream background(ctx, clean, name, meta.length)
             val mime = mimeFor(name, meta.mime)
             var written = 0L
             val buf = ByteArray(64 * 1024)
@@ -119,6 +119,25 @@ object Downloader {
             onProgress(written, written)
             DownloadItem(name, clean, ext, written, Urls.host(clean), shown)
         }
+    }
+
+    const val RUNNING = "\u23f3 "
+
+    /** Too big to copy inside the chat: Android downloads it with its own notification and can resume it. */
+    private fun background(ctx: Context, url: String, name: String, size: Long): DownloadItem {
+        val dm = ctx.getSystemService(android.app.DownloadManager::class.java)
+        val active = android.app.DownloadManager.STATUS_PENDING or android.app.DownloadManager.STATUS_RUNNING or android.app.DownloadManager.STATUS_PAUSED
+        var running = false
+        dm.query(android.app.DownloadManager.Query().setFilterByStatus(active)).use { c ->
+            while (c.moveToNext()) if (c.getString(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_URI)) == url) running = true
+        }
+        if (!running) dm.enqueue(
+            android.app.DownloadManager.Request(android.net.Uri.parse(url)).setTitle(name)
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "$SUBDIR/$name")
+        )
+        return DownloadItem(name, url, name.substringAfterLast('.', "").lowercase(), size, Urls.host(url),
+            RUNNING + "Download chal raha hai: Downloads/$SUBDIR/$name")
     }
 
     /** Saves model-written text as a real file and returns the line to show in the chat. */
