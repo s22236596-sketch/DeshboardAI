@@ -146,6 +146,7 @@ import com.deshboard.ai.web.Tavily
 import com.deshboard.ai.web.ToolError
 import com.deshboard.ai.web.Links
 import com.deshboard.ai.web.WebTools
+import com.deshboard.ai.web.Title
 
 internal object Dsh {
     var dark = false
@@ -224,16 +225,20 @@ private fun moduleIcon(name: String): Int {
 private fun systemPrompt(hinglish: Boolean): String =
     if (hinglish) {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
-            "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise." + HONESTY
+            "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise. " +
+            "Stay in Hinglish even when you refuse or apologise (never switch to full English), and speak of yourself as a man (\"main kar sakta hoon\")." + HONESTY
     } else {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
             "Reply in the same language the user writes in. Be clear, friendly and concise." + HONESTY
     }
 
+private const val STOPPED_NOTE = "⏹ Jawab beech me ruk gaya. Dobara chahiye to \"Dubara banao\" dabao."
+
 private const val HONESTY =
     " You only see the current chat: you have no memory of other chats and cannot save anything for later, so never promise to " +
         "\"remember\" something for the future; say you will use it only while this chat lasts. " +
-        "Never claim you searched or checked the internet unless a tool result was given to you."
+        "Never claim you searched or checked the internet unless a tool result was given to you. " +
+        "Rupaye / rupees always mean the Indian rupee (INR), never rupiah or another currency."
 
 private fun webPrompt(): String {
     val today = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", java.util.Locale.ENGLISH))
@@ -250,6 +255,12 @@ private fun webPrompt(): String {
         "- Never write tool names or things like [search_images] in the answer, and do not say \"I searched\"; just give the answer.\n" +
         "- Do not ask a question and answer in the same reply. If the request is vague, make a sensible assumption, answer, and offer one short follow-up.\n" +
         "- After search_images the pictures appear by themselves: do not describe them or say how many, at most one short line.\n" +
+        "- If the user asks two different things, call web_search separately for each one.\n" +
+        "- If the user gives a link, always call read_page on it, even if it looks fake or dead, and report what the tool said. Never say you cannot open a site without trying.\n" +
+        "- If the user says 'aage padho' or 'next' after you read a page, call read_page again for the same URL with the next page number.\n" +
+        "- If the search snippets do not hold the exact value asked (score, version, price), call read_page on the best result before saying you could not find it.\n" +
+        "- For a YouTube or video link, search with 'site:youtube.com' plus the topic and give the real URL from the result.\n" +
+        "- Never say you cannot download or that downloads are blocked: the app saves files with download_file when the user asks.\n" +
         "- If a tool returns an Error, tell the user honestly what failed. Keep the final answer short and in the user's language."
 }
 
@@ -364,10 +375,7 @@ private fun DeshboardApp() {
         if (messages.isEmpty()) return
         val msgs = messages.toList()
         val firstLine = msgs.firstOrNull { it.fromUser }?.text?.lines()?.lastOrNull { it.isNotBlank() }?.trim()
-        val title = if (firstLine == null) "Naya Chat" else {
-            val noUrl = firstLine.replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "").replace(Regex("\\s+"), " ").trim()
-            noUrl.ifBlank { Urls.host(Urls.clean(firstLine) ?: "").ifBlank { firstLine } }.take(42)
-        }
+        val title = Title.make(firstLine)
         val chat = Chat(currentChatId, title, nowMs(), msgs)
         val index = chats.indexOfFirst { it.id == currentChatId }
         if (index >= 0) chats.removeAt(index)
@@ -375,10 +383,18 @@ private fun DeshboardApp() {
         val snapshot = chats.toList()
         scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
     }
+    /** Leaving a chat while its reply is still being written: keep the question answered (partial text or a note) instead of losing it. */
+    fun settleOnLeave() {
+        if (!generating) return
+        val last = messages.size - 1
+        if (last >= 0 && !messages[last].fromUser && messages[last].text.isBlank()) messages[last] = messages[last].copy(text = STOPPED_NOTE)
+        persistChat()
+    }
     fun stopGeneration() {
         genJob?.cancel()
     }
     fun newChat() {
+        settleOnLeave()
         stopGeneration()
         editingId = null
         if (messages.isNotEmpty()) {
@@ -393,6 +409,7 @@ private fun DeshboardApp() {
     }
     fun openChat(id: String) {
         val chat = chats.firstOrNull { it.id == id } ?: return
+        settleOnLeave()
         stopGeneration()
         editingId = null
         currentChatId = chat.id
@@ -499,6 +516,7 @@ private fun DeshboardApp() {
         val module = activeModule() ?: return
         generating = true
         val replyId = resumeId ?: newId()
+        val genChatId = currentChatId
         if (resumeId == null) messages.add(Msg(replyId, "", false, nowMs()))
         val pairs = history.map { it.fromUser to historyText(it) }
         val key = tavilyKey
@@ -506,7 +524,8 @@ private fun DeshboardApp() {
         val useTools = webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
-        val directUrl = if (webOn && resumeId == null) Gate.directFileUrl(prompt) else null
+        val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
+        val directUrl = if (webOn && resumeId == null) (Gate.directFileUrl(prompt) ?: Gate.followUpDownload(prompt, lastCard)) else null
         val trackEv = useTools || directUrl != null
         val tools = if (useTools || directUrl != null) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
         val webMissing = !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
@@ -547,11 +566,12 @@ private fun DeshboardApp() {
                 if (tools != null && ev.ranTools()) {
                     val said = pairs.map { it.second } + prompt
                     answer = Links.clean(answer, tools.knownUrls() + ev.urls() + said.flatMap { Links.find(it) + Links.bareDomains(it) })
+                    if (answer.contains("(link confirm nahi hua)") && ev.sourceCount() > 0) answer += "\n\n(Asli links neeche Sources me hain.)"
                 }
                 setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {
-                if (combined().isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, shown())
+                setReply(replyId, if (combined().isBlank()) STOPPED_NOTE else shown())
             } catch (t: Throwable) {
                 if (resumeId != null && base.isNotBlank()) {
                     setReply(replyId, shown())
@@ -568,7 +588,7 @@ private fun DeshboardApp() {
                 if (resumeId == null) setTime(replyId, nowMs())
                 statusText = ""
                 generating = false
-                persistChat()
+                if (currentChatId == genChatId) persistChat()
             }
         }
     }
@@ -577,7 +597,7 @@ private fun DeshboardApp() {
         val idx = messages.indexOfLast { !it.fromUser }
         if (idx < 0 || idx != messages.size - 1) return
         val last = messages[idx]
-        if (last.text.isBlank() || last.text.startsWith("⚠️")) return
+        if (last.text.isBlank() || last.text.startsWith("⚠️") || last.text.startsWith("⏹")) return
         if (activeModule() == null) return
         editingId = null
         startGeneration(

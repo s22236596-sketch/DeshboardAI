@@ -15,6 +15,20 @@ object Pick {
         RegexOption.IGNORE_CASE
     )
 
+    private val APP_EXT = setOf("apk", "xapk", "apks", "exe", "msi", "dmg")
+    private val TRUSTED = listOf(
+        "github.com", "githubusercontent.com", "f-droid.org", "gitlab.com", "videolan.org", "google.com", "mozilla.org",
+        "whatsapp.com", "whatsapp.net", "telegram.org", "signal.org", "python.org", "termux.dev"
+    )
+
+    /** "termuxcommands.com" is not Termux (round-5 bug R5-2): the site name must BE the asked name, not just contain it. */
+    fun isTrustedApp(item: DownloadItem, tokens: List<String>): Boolean {
+        val host = Urls.host(item.url).lowercase()
+        if (TRUSTED.any { host == it || host.endsWith(".$it") }) return true
+        val labels = host.split('.')
+        return labels.size >= 2 && labels[labels.size - 2] in tokens
+    }
+
     fun tokens(query: String): List<String> =
         Regex("[\\p{L}\\p{N}]+").findAll(query.lowercase()).map { it.value }
             .filter { it.length >= 3 && it !in STOP && !it.all { c -> c.isDigit() } }
@@ -40,7 +54,7 @@ object Pick {
     fun filter(items: List<DownloadItem>, query: String): List<DownloadItem> {
         val tokens = tokens(query)
         val ok = items.filter { !isStoreInstaller(it.name, query) }
-        return ok.filter { matches(tokens, it) }
+        return ok.filter { matches(tokens, it) && (it.ext.lowercase() !in APP_EXT || isTrustedApp(it, tokens)) }
     }
 }
 
@@ -58,6 +72,8 @@ object Fresh {
     private val WEATHER = words("weather|mausam|temperature|temprature")
     private val PRICE = words("price|rate|rates|bhav|bhaav|kimat|keemat|exchange|stock|share|sensex|nifty|bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|petrol|diesel|dollar|usd")
     private val TODAY = words("aaj|today|abhi|right now|this moment")
+    private val LATEST = words("latest|newest|naya|nayi|naye|current version|abhi ka|new models?")
+    private val FIN = words("bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|dollar|usd|inr|euro|exchange rate|sensex|nifty|stock|share price")
 
     fun plan(query: String): Plan = when {
         NEWS.containsMatchIn(query) -> Plan("news", if (TODAY.containsMatchIn(query)) "day" else "week")
@@ -65,7 +81,115 @@ object Fresh {
         WEATHER.containsMatchIn(query) -> Plan("general", null, 3)
         PRICE.containsMatchIn(query) -> Plan("general", null, 6)
         TODAY.containsMatchIn(query) -> Plan("general", "week")
+        LATEST.containsMatchIn(query) -> Plan("general", "year")
         else -> Plan("general", null)
+    }
+
+    // ---- result cleaning (round-5: old dates, tag/topic pages, social posts and conflicting prices) ----
+
+    private val MON = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    private val MON_RE = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+    private val D_MON = Regex("\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s\\-/,]+$MON_RE\\.?(?:[\\s\\-/,]+(\\d{4}))?", RegexOption.IGNORE_CASE)
+    private val MON_D = Regex("\\b$MON_RE\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b", RegexOption.IGNORE_CASE)
+    private val ISO = Regex("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b")
+
+    private fun mk(y: Int?, m: Int, d: Int, today: java.time.LocalDate): java.time.LocalDate? = try {
+        var date = java.time.LocalDate.of(y ?: today.year, m, d)
+        if (y == null && date.isAfter(today.plusDays(30))) date = date.minusYears(1)
+        date
+    } catch (_: Exception) { null }
+
+    /** First explicit date written in a text (\"25 Feb 2026\", \"Oct 12, 2026\", \"2026-12-04\"); a missing year means this year. */
+    fun mentionedDate(text: String, today: java.time.LocalDate): java.time.LocalDate? {
+        ISO.find(text)?.let { m -> mk(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(), today)?.let { return it } }
+        D_MON.find(text)?.let { m ->
+            mk(m.groupValues[3].toIntOrNull(), MON.indexOf(m.groupValues[2].lowercase().take(3)) + 1, m.groupValues[1].toInt(), today)?.let { return it }
+        }
+        MON_D.find(text)?.let { m ->
+            mk(m.groupValues[3].toIntOrNull(), MON.indexOf(m.groupValues[1].lowercase().take(3)) + 1, m.groupValues[2].toInt(), today)?.let { return it }
+        }
+        return null
+    }
+
+    private fun dateOf(h: Tavily.Hit, today: java.time.LocalDate): java.time.LocalDate? =
+        mentionedDate(h.title + " " + h.url.replace('-', ' ').replace('_', ' ') + " " + h.date + " " + h.snippet.take(120), today)
+
+    private fun days(h: Tavily.Hit, today: java.time.LocalDate): Long? =
+        dateOf(h, today)?.let { java.time.temporal.ChronoUnit.DAYS.between(it, today) }
+
+    private val LISTING = Regex("/(tag|tags|topic|topics|category|categories|archive|archives)/|/page/\\d+|[?&]page=\\d+", RegexOption.IGNORE_CASE)
+    fun isListing(url: String): Boolean = LISTING.containsMatchIn(url)
+
+    private val JUNK = listOf("webhook.site", "pastebin.com", "facebook.com", "fb.com", "instagram.com", "tiktok.com", "pinterest.com")
+    fun isJunk(url: String): Boolean {
+        val h = Urls.host(url).lowercase()
+        return JUNK.any { h == it || h.endsWith(".$it") }
+    }
+
+    private val FIN_TRUST = listOf(
+        "coinmarketcap.com", "coingecko.com", "binance.com", "coinbase.com", "crypto.com", "coindesk.com", "kraken.com", "investing.com",
+        "tradingview.com", "finance.yahoo.com", "bloomberg.com", "reuters.com", "xe.com", "x-rates.com", "wise.com", "goodreturns.in",
+        "bankbazaar.com", "livemint.com", "economictimes.indiatimes.com", "moneycontrol.com", "ibjarates.com", "business-standard.com",
+        "ndtv.com", "timesofindia.indiatimes.com", "hindustantimes.com", "indiatoday.in", "rbi.org.in", "nseindia.com", "bseindia.com", "screener.in"
+    )
+
+    fun isFinance(query: String): Boolean = FIN.containsMatchIn(query)
+
+    /** Prices from many random sites disagree by thousands (round-5 R5-4). Money queries keep only well-known finance sites, at most 3. */
+    fun prefer(hits: List<Tavily.Hit>, query: String): List<Tavily.Hit> {
+        if (!isFinance(query)) return hits
+        val trusted = hits.filter { h -> val host = Urls.host(h.url).lowercase(); FIN_TRUST.any { host == it || host.endsWith(".$it") } }
+        return (if (trusted.isNotEmpty()) trusted else hits).take(3)
+    }
+
+    /** Drops junk, tag/topic list pages and results whose own date is too old for a live question. Never returns less than it must. */
+    fun clean(hits: List<Tavily.Hit>, plan: Plan, today: java.time.LocalDate): List<Tavily.Hit> {
+        var h = hits
+        h.filter { !isJunk(it.url) }.takeIf { it.size >= 2 }?.let { h = it }
+        val live = plan.maxAgeHours != null || plan.range == "day"
+        if (live) {
+            h.filter { !isListing(it.url) }.takeIf { it.size >= 2 }?.let { h = it }
+            val maxDays = if (plan.maxAgeHours != null) 3 else 4
+            h.filter { x -> (days(x, today) ?: 0L) <= maxDays }.takeIf { it.isNotEmpty() }?.let { h = it }
+        }
+        return h
+    }
+
+    /** True when every result that shows a date is too old for a live question. */
+    fun allStale(hits: List<Tavily.Hit>, today: java.time.LocalDate, maxDays: Int = 3): Boolean {
+        val d = hits.map { days(it, today) }
+        return d.isNotEmpty() && d.all { it != null && it > maxDays }
+    }
+}
+
+/** Query fixes for words a search engine reads wrongly (round-5 R5-3: "dollar to rupaye" returned Indonesian rupiah). */
+object Query {
+    private val RUPEE = Regex("\\b(rupaye|rupaya|rupay|rupee|rupees|rs)\\b|\u20b9", RegexOption.IGNORE_CASE)
+    private val OTHER = Regex("\\b(rupiah|idr|lkr|pkr|npr|mur)\\b", RegexOption.IGNORE_CASE)
+    private val INR = Regex("\\binr\\b", RegexOption.IGNORE_CASE)
+    private val FX = Regex("\\b(dollar|dollars|usd|euro|eur|pound|gbp|dirham|aed|yen|jpy)\\b", RegexOption.IGNORE_CASE)
+
+    fun normalize(q: String): String {
+        if (RUPEE.containsMatchIn(q) && FX.containsMatchIn(q) && !OTHER.containsMatchIn(q) && !INR.containsMatchIn(q)) return "$q INR Indian rupee"
+        return q
+    }
+}
+
+/** Chat title from the first message (round-5: \"padho\" for a message that was only a link). */
+object Title {
+    private val URL = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+
+    fun make(firstLine: String?): String {
+        if (firstLine == null) return "Naya Chat"
+        val noUrl = firstLine.replace(URL, "").replace(Regex("\\s+"), " ").trim()
+        val host = URL.find(firstLine)?.value?.let { Urls.clean(it) }?.let { Urls.host(it) }.orEmpty()
+        val t = when {
+            host.isNotBlank() && noUrl.length < 12 -> (host + " " + noUrl).trim()
+            noUrl.isNotBlank() -> noUrl
+            host.isNotBlank() -> host
+            else -> firstLine
+        }
+        return t.take(42)
     }
 }
 

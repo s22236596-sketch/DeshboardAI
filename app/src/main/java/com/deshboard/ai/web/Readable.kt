@@ -35,6 +35,26 @@ object Readable {
 
     private val NEXT_RE = Regex("^((next( page)?|older( posts?)?|show more|load more|agla( page)?|aage|अगला)( .*)?|[›»>]+)$", RegexOption.IGNORE_CASE)
 
+    private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif")
+
+    /** Picture links count only when the user gave the link himself (not for scanning pages: every page is full of images). */
+    fun isImageUrl(url: String): Boolean {
+        val path = try { URL(url).path } catch (_: Exception) { return false }
+        return path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in IMAGE_EXT
+    }
+
+    private val BOILER_URL = Regex(
+        "(Special:|[?&]action=(edit|history|raw)|returnto=|donate\\.|Wikipedia:(About|General_disclaimer|Contact)|/Help:|/Portal:|/Talk:|mailto:|javascript:|/(login|signin|signup|register|createaccount|cart|privacy|terms|cookies?)(/|\\?|$))",
+        RegexOption.IGNORE_CASE
+    )
+    private val BOILER_TEXT = Regex(
+        "^(main page|random|nearby|log in|login|sign in|sign up|create account|donate|about|contact( us)?|privacy( policy)?|terms( of use| of service)?|disclaimers?|settings|menu|skip to .*|home|search|talk|edit|history|mobile view|desktop|cookie.*)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Menu / account / legal links that every page has (round-5: \"links dikhao\" listed Main page, Random, Log in ...). */
+    fun isBoilerplate(l: Link): Boolean = BOILER_TEXT.matches(l.text.trim()) || BOILER_URL.containsMatchIn(l.url)
+
     fun fileExt(url: String): String? {
         val path = try { URL(url).path } catch (_: Exception) { return null }
         val name = path.substringAfterLast('/').substringBefore(';')

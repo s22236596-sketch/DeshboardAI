@@ -294,3 +294,163 @@ Script jawab poora hone se pehle "done" maan leti thi aur app screen se hatne (u
 - `cd ~/DeshboardAI; rm -f tt/STOP; python3 -u tt/torture2.py` (sab) ya `... torture2.py dl_pdf dl_png` (chune hue). Rokne ke liye `touch tt/STOP`.
 - Test ke dauraan phone mat chhuo, koi aur app mat kholo. ~45 min lagte hain.
 - `torture2.py` jawab ka pata `chats.json` se lagata hai; abhi tak ek bhi test poora karke verify nahi hui.
+
+
+---
+
+# Round 5 - poori chat audit (2026-12-12 ~17:00 IST, app 0.4.2 -> fixes in 0.4.3)
+
+**Kaise kiya:** is round me adb se **koi test/tap/typing nahi** ki. adb se sirf app khola (`am start`), phir app ki saved chats (`files/chats.json`, 60 chats) read-only padhi aur `/sdcard/Download` ki file list dekhi. Har chat ka user message, AI reply, steps (search/read/files...), sources, images, download cards check kiye. Digest: `tt/digest2.txt`, raw: `tt/chats_now.json`.
+Chat kis version ki hai wo save nahi hota: neeche jahan "0.4.1/0.4.2 me bhi" likha hai wo r4/r5 torture runs ki chats se mila.
+
+## Pehle ke bugs ka status (chats se dekha)
+- B1/R2-7 fake internet / web-off hint: **theek** (web off par saaf "search nahi kar sakti", offline par "internet connection nahi hai").
+- B2 reply glue ("jaaoSorry yaar!", "liyeSorry yaar!"): chats #1 aur #4 purani (0.4.0) hain; 0.4.1 ke baad naya glue nahi dikha. Join.merge unit tests pass.
+- B14 "yaad rakhunga": 0.4.1 ke baad dobara nahi (#46 me "sirf is chat tak valid" bola).
+- R2-1 direct file download: **theek** - `dummy.pdf` ab asli me `/sdcard/Download/DeshboardAI/dummy.pdf` (13,264 bytes, 15:52) hai. "download_file ka asli save kabhi verify nahi hua" wala item **band**.
+- R2-2 store installer: APKPure cards ab nahi aate (VLC/WhatsApp par "seedha link nahi mila" + Play Store/F-Droid suggestion).
+- R4-1 nakli URL: 0.4.2 me hata diye gaye, par neeche R5-9 dekho (khali "(link confirm nahi hua)").
+- R4-5 "top news" 1 source: 0.4.2 me 5 sources aaye (#38) - **theek**.
+- R4-6 follow-up "Send nahi hua": galat tha. Follow-up message **send hua tha** (#25, #38 me user message hai), jawab isliye nahi aaya ki script ne agla test shuru karte hi New chat dabaya aur app ne jawab fenk diya -> neeche R5-1.
+
+## Naye bugs (chats se)
+
+### R5-1 - Chat chhodte hi jawab gayab, sawal bina jawab ke reh jata hai [CONFIRMED] - HIGH
+Chats #25, #28 ("Delhi ka aaj aur kal ka mausam batao"), #38: user message hai, AI reply nahi. Wajah (code): `newChat()/openChat()` generation cancel karte hain, phir `messages.clear()`; cancel handler khali reply ko hata deta hai aur `finally { persistChat() }` ab nayi chat ko save karta hai. Stop dabane par bhi (jab text khali ho) khali reply hat jata tha aur sawal bina Regenerate ke reh jata tha.
+- **Fix 0.4.3:** chat badalne se pehle `settleOnLeave()` (jo text bana hai wo save, khali ho to "⏹ Jawab beech me ruk gaya... Dubara banao" note); Stop par bhi wahi note; `finally` me persist sirf tab jab chat wahi hai. Note par Continue nahi aata, Regenerate aata hai.
+
+### R5-2 - Dollar -> "rupaye" me Indonesian Rupiah mila [CONFIRMED] - HIGH
+Chat #50 "aaj 1 dollar kitne rupaye ka hai ... 250 dollar ko rupaye me badlo": sources thecurrencycalculator / euro-to-dollar / sgd.to ne `1 USD = 18,133 IDR` diya; model ne wahi use karke 250*18133 = 45 lakh "rupaye" bataye.
+- **Fix 0.4.3:** `Query.normalize`: rupaye/rupee/Rs/₹ + dollar/euro/... -> query me `INR Indian rupee` jodta hai (rupiah/IDR likha ho to chhedta nahi). System prompt me bhi "rupaye = INR".
+
+### R5-3 - Purani date ke pages "aaj" ke jawab me [CONFIRMED] - HIGH
+- #59 "aj delli ka temprature": sources abplive ke "25 Feb" wale purane pages -> "aaj ka temperature available nahi".
+- #40 sone ka bhav: Facebook post "4 December 2026" aur alag-alag (Rs1,28,880 vs Rs1,60,300 /10g) numbers.
+- #9 Bitcoin: Convex page "October 20, 2026"; #6 tech news: "october-12-2026" wala page.
+- **Fix 0.4.3:** `Fresh.clean`: live sawal (price/weather/aaj-news) me result ki apni date (title/url/date/snippet ka shuru) 3-4 din se purani ho to hata do; tag/topic/page-N listing pages hata do; webhook.site / facebook / instagram / tiktok / pinterest / pastebin hata do (kam se kam 2 result bachne par). Agar saare dated result purane hon to tool model ko bolta hai "aaj ka taaza data nahi mila, purani value ko aaj ki mat bolo".
+
+### R5-4 - Bitcoin / sona ka price alag-alag sources se (R4-2 ab bhi) [CONFIRMED] - HIGH
+0.4.2 me bhi: #39 me $81,516 (Convex), $46,910 (crypto.com), $46,579, $48,181 ek hi jawab me; #26 me $46,755 / $47,446 / $50,267.
+- **Fix 0.4.3:** paise/crypto/sona/forex ke sawal me `Fresh.prefer` sirf jaane-pehchane finance sites (coinmarketcap, coingecko, crypto.com, binance, coindesk, investing, goodreturns, livemint, economictimes, moneycontrol, ibja ...) rakhta hai aur max 3 hits deta hai. Aisi site na mile to top 3. **Phone par dobara dekhna baaki** (live price server par badalta hai).
+
+### R5-5 - Do sawal ek saath: weather galat [CONFIRMED] - HIGH (galat jawab)
+#60 "India ka capital aur wahan aaj ka mausam": ek combined search se tag/topic pages mile (timesbull `/tag/.../page/29`, economictimes `/topic/...`, mausam24 Mumbai) aur jawab "Delhi 100% baarish, 28.2°C" aaya (#42 me usi din 22°C/13°C partly sunny tha).
+- **Fix 0.4.3:** listing pages filter (R5-3) + prompt: "do alag cheez poochi ho to web_search alag alag chalao".
+
+### R5-6 - 404 page ko "padh liya" bata diya [CONFIRMED] - HIGH
+#54 `python.org/ye-page-nahi-hai-123 padho` -> "Maine Python.org ka page padh liya... Python kya hai". `load()` 404 par bhi Tavily extract chalata tha jo home page de deta hai.
+- **Fix 0.4.3:** HTTP 404/410 par seedha error "Ye page maujood nahi hai (HTTP 404)"; Tavily fallback sirf 401/403/429/5xx/khali page par.
+
+### R5-7 - "ab isko download karo" par model mana karta hai [CONFIRMED] - HIGH
+#35 (VLC): pehle "seedha link nahi mila", phir "Haan ab isko download karo" par "Main direct APK download nahi kar sakta, security reasons" - jhooti wajah; app download kar sakta hai.
+- **Fix 0.4.3:** `Gate.followUpDownload`: chhota message jo piche ishara kare (isko/ye/ab/haan...) + "download" + pichle jawab me card ho -> app khud pehla card download karta hai. "WhatsApp download karo" jaise naye naam par nahi chalta. Prompt me bhi "downloads blocked nahi hain".
+
+### R5-8 - Latest/naya model sawal me purana data [CONFIRMED] - MEDIUM
+#30/#46: "iPhone aur Pixel ke latest models" -> iPhone 16 vs Pixel 10 (Dec 2026 me ye latest nahi), sources purane.
+- **Fix 0.4.3:** `Fresh.plan`: latest/newest/naya -> `time_range=year`. (Model ki apni jaankari purani ho to limit rahegi.)
+
+### R5-9 - "(link confirm nahi hua)" khali jagah [CONFIRMED] - MEDIUM
+#37 "VLC ka official link yeh hai: (link confirm nahi hua)" - 0.4.2 ne nakli URL hataya par sentence adhura chhod diya; sources me videolan.org tha hi nahi.
+- **Fix 0.4.3:** placeholder ke baad jawab me "(Asli links neeche Sources me hain.)" jodta hai. Poora fix (official site search) abhi nahi - OPEN.
+
+### R5-10 - "Links dikhao" me menu/login links [CONFIRMED] - MEDIUM
+#48: Wikipedia ke links me Main page, Random, Nearby, Create account, Log in, MobileOptions, donate.wikimedia.org...
+- **Fix 0.4.3:** `Readable.isBoilerplate` filter (menu/account/legal/Special:/action=edit/returnto=/donate), duplicate hata, 15 tak.
+
+### R5-11 - Page upar se aage nahi padha ("Aage padho") [CONFIRMED] - MEDIUM
+#48: "Aage padho" par model ne sawal pooch liya, read_page(page=2) nahi chalaya. Read tool me pagination hai.
+- **Fix 0.4.3 (prompt):** "aage padho/next" par same URL ka agla page padho. Model follow karega ya nahi - phone par dekhna baaki.
+
+### R5-12 - Link maangne par sirf channel ka naam [CONFIRMED] - MEDIUM
+#51 "youtube par lofi music ka link do" -> "Lofi Girl channel try karo", koi URL nahi; sources blog/SEO sites.
+- **Fix 0.4.3 (prompt):** YouTube/video link ke liye `site:youtube.com` search, asli URL do. OPEN: model follow karega ya nahi.
+
+### R5-13 - Snippet me value na ho to model "nahi mila" bol deta hai [CONFIRMED] - MEDIUM
+#29/#41 cricket score (cricbuzz/espn sources the, jawab "score nahi mila"); #49 python.org latest version (sirf link diya).
+- **Fix 0.4.3 (prompt):** snippet me exact value na ho to best result par read_page chalao. Code-level agent chain abhi nahi - OPEN/model limit.
+
+### R5-14 - Model bina try kiye "access nahi kar sakta" [CONFIRMED] - LOW/MEDIUM
+#53 (`thisdomaindoesnotexist98765.com padho`): koi tool step nahi, seedha "I cannot access that website".
+- **Fix 0.4.3 (prompt):** link mile to hamesha read_page, chahe fake lage; tool ka asli error batao.
+
+### R5-15 - Jawab ki bhasha/ling badalti hai [CONFIRMED] - LOW
+Refusals English me (#14, #15, #53, #55) aur "sakti/sakta" mix (#21, #23, #52).
+- **Fix 0.4.3 (prompt):** refuse/maafi bhi Hinglish me, aur apne baare me "main kar sakta hoon" (male) rakho.
+
+### R5-16 - Chat title "padho" [CONFIRMED] - LOW
+#53, #54: message sirf link + ek chhota shabd tha, title "padho" ban gaya.
+- **Fix 0.4.3:** `Title.make`: link ho aur baaki text 12 akshar se chhota ho to "host + text" (jaise "thisdomaindoesnotexist98765.com padho").
+
+### R5-17 - Termux apk: lamba signed GitHub URL aur nakli card [CONFIRMED] - MEDIUM
+#34: reply me 400+ akshar ka `release-assets.githubusercontent.com/...?sp=r&sv=...&se=2026-12-12T11:24:17Z` (token + expiry) aur card `termux-apk-2026.apk` (termuxcommands.com ka, official Termux nahi).
+- **Fix (tab se working tree me tha, ab 0.4.3 me):** card ka url asli file-extension wala link rakhta hai (redirected signed URL nahi); app files (apk/exe/msi/dmg) ke liye sirf trusted host (github, f-droid, videolan, python.org, termux.dev ...) ya jahan site ka naam query ke naam jaisa ho (`Pick.isTrustedApp`). Image link + "download" par app khud download karta hai (`Gate.directFileUrl` + `Readable.isImageUrl`), #33 wala "image download nahi kar sakta" band.
+
+## Jo ab bhi OPEN / model-hardware limit hai
+- Image count: #45 "6 images" maangi, 5 aayi aur jawab me "6 images" likha - model count bol deta hai (prompt me mana hai). LOW.
+- Cricket live score / koi bhi value jo sirf JS page par ho - agent chain (search -> read_page) model par nirbhar (R5-13).
+- Sources me kabhi kabhi SEO/AI-generated sites (grokipedia, digitaldefynd, derrick-app ...). Block nahi kiya, sirf trusted-finance ko prefer kiya (R5-4).
+- Hardware: RAM/heat/speed (B9), ek jawab 50-130 sec. Native JNI warning (B8).
+- #20 chat "kar batao": message adb typing me kat gaya tha (test script ka issue), app bug nahi.
+- Citations galat [n] (R2-5/R4-3) - model ki galti; `Cite.clean` sirf invalid number hatata hai.
+
+## Phone par dobara dekhna baaki (0.4.3 install ke baad, haath se)
+1. Jawab aate waqt "New chat" / purani chat kholo -> purani chat me jawab ya "⏹" note rahe, sawal akela na ho.
+2. "aaj 1 dollar kitne rupaye ka hai" -> INR rate aaye.
+3. "python.org/ye-page-nahi-hai-123 padho" -> "page maujood nahi hai".
+4. VLC apk link -> "ab isko download karo" -> `/sdcard/Download/DeshboardAI/` me file.
+5. Bitcoin / sona / mausam -> numbers ek hi jaane-pehchane source se, aaj ki date ke saath.
+6. Wikipedia "links dikhao" -> menu links na aayein.
+7. Install: `adb install -r` verification fail karta hai -> manual Update (`/sdcard/Download/DeshboardAI-0.4.3-debug.apk`).
+
+---
+
+# Round 6 - v0.4.3 phone test (2026-12-12 17:58-18:15 IST, 17 min)
+
+**Kaise kiya:** sirf Round 5 ki "Phone par dobara dekhna baaki" list, adb se (`tt/torture3.py`, 20 min cap). Net-search key aur LLM import ko haath nahi lagaya. Results `tt/r6.jsonl`, log `tt/r6.log`, screenshots `tt/r6_*.png`. Jawab ki sachchai maine alag web search se bhi match ki.
+
+## PASS
+- **R5-1 chat chhodna:** jawab ke beech "Naya Chat" dabaya -> purani chat me sawal akela nahi raha, "⏹ Jawab beech me ruk gaya... Dubara banao" note save hua. (Sirf "abhi text khali" wala case test hua; aadha text aa chuka ho wala case nahi.)
+- **R5-2 dollar -> rupaye:** INR aaya (1 USD = 92.65), calc tool chala, 250 USD = 23,162.50 INR. Bahar se match: USD/INR 7-8 Dec ko 92.6-93.0 (HDFC Sec, BookMyForex) - **sahi**.
+- **R5-6 404 page:** `python.org/ye-page-nahi-hai-123` -> read step error, "page nahi mil raha". Ab "padh liya" nahi bola.
+- **R5-10 links dikhao:** Wikipedia India ke 14 asli content links (South Asia, Indian Ocean, Pakistan...), menu/login/donate links nahi.
+
+## BUGS (naye)
+
+### R6-1 - Bitcoin ka galat price [CONFIRMED] - HIGH
+App ne bola **$77,455.91 (+3.42%)** (LBank se). Asli: 8-10 Dec ko ~**$48,000-51,000** (Fortune 9 Dec $48,740; CoinGlass 10 Dec $50,745; $77k to November ka level tha). Sources: kucoin news, **youtube.com/watch** video, lbank.com/hi/price/bitcoin (purana snapshot).
+- Wajah: R5-4 ka `Fresh.prefer` trusted finance site na milne par top-3 le leta hai, isme video aur purana exchange page aa gaye. Price sawal me date check nahi hua.
+- Fix idea: price/crypto/gold/forex me YouTube/video/news-insight hatao; trusted site na mile to 2nd search `coingecko OR coinmarketcap bitcoin price`; result ki date na ho to "confirm nahi hua" bolo, number mat do.
+
+### R6-2 - Mausam ke jawab me mausam hi nahi [CONFIRMED] - HIGH
+"Delhi ka aaj aur kal ka mausam batao" -> koi temperature nahi. 2 sources = **ek hi Jansatta article** (lite + full duplicate), page "29 April" ka (purana) - `Fresh.clean` ne nahi hataya. Phir model ne likha "Main is link ko read kar raha hoon. **Thoda time do.**" aur ruk gaya - read_page step chala hi nahi (steps me sirf search). Asli: 12 Dec ko halki baarish/mist, min ~9-12 C (IMD, BusinessToday).
+- Fix idea: date check content ke andar bhi ("29 April" jaisa) ; lite/amp duplicate hatao; snippet me value na ho to **code se** top result par read_page chalao; "Thoda time do / main read kar raha hoon" wale final jawab ko tool call ke bina rok do.
+
+### R6-3 - "ab isko download karo" par ab bhi jhooti inkaar [CONFIRMED] - HIGH
+Turn 1 "VLC media player apk download link do": koi card nahi, "seedha link nahi mila". Turn 2 "haan ab isko download karo": **"main koi file download nahi kar sakta"** (jhooth), koi tool step nahi, `/sdcard/Download/DeshboardAI/` me sirf purani dummy.pdf.
+- R5-7 ka `Gate.followUpDownload` tabhi chalta hai jab pichle jawab me card ho. Card na ho to model ka inkaar waisa hi.
+- Card wala follow-up asli me verify **nahi ho paya** (VLC par card hi nahi aaya). Dobara: aisa prompt lo jisme card aaye (jaise dummy pdf link), phir "ab isko download karo".
+- Fix idea: card na ho to bhi follow-up download par `find_downloads` chalao ya prompt me "download kar sakta hoon, link dhoondh kar" ; "main file download nahi kar sakta" jaisa vakya block.
+
+### R6-4 - Sone ka bhav: aaj ka rate nahi mila, sources galat [CONFIRMED] - MEDIUM
+Sources: livehindustan + jansatta "**sawan ke pehle din** sone ka bhav" (Sawan = July ka purana page). Jawab: "12 Dec ka rate confirm nahi" + 3 Dec ₹1,30,188.30 aur 1 Dec ₹1,26,620 - ye dates/numbers sources se main match nahi kar paya (5paisa me 3 Dec = ₹1,26,850), shak hai ki mismatch/banaye hue hain. Asli 10 Dec ka Delhi 24K = ~₹1,31,230 /10g (Hans India, GoodReturns) - ye pages maujood the.
+- "Maine confirm nahi kiya" bolna theek tha, par search quality kharab. Fix idea: query me "10 December 2026" / goodreturns, purane "sawan/festival" pages hatao, jawab me sirf wahi number do jo source ke text me mile.
+
+### R6-5 - Har jawab ke shuru me faltu/ulta vakya [CONFIRMED] - MEDIUM
+fx, btc, gold, weather, dl_follow, read, links - sab me pehla vakya "Main kar sakta hoon." / "Main search kar deta hoon." / "Hello! Main aapki help kar sakta hoon." / "Main ... bata sakta hoon." dl_follow me to "Main kar sakta hoon. Mujhe seedha link nahi mil raha" (ulta). 
+- Fix: prompt me "seedha jawab se shuru karo, 'Main ... sakta hoon' wali bhoomika nahi" ya post-process me pehli aisi line hata do.
+
+### R6-6 - Wikipedia India padhne par galat fact [CONFIRMED] - MEDIUM
+"India ... area ke hisaab se **sabse bada** aur sabse zyada logon wala" - galat: area me **7th** (app ke apne links jawab me "seventh-largest country by area" dikha). Religion list me "Jainism" **do baar**. Baaki points (capital, languages, 79.8% Hindu) theek.
+- Model/summary quality; fix idea: prompt "page ke text se bahar ke fact mat jodo, jo likha hai wahi batao".
+
+### R6-7 - 404 par "Main isse aur search karke dekhta hoon" [CONFIRMED] - LOW
+p404 ka jawab "search karke dekhta hoon" bolta hai par koi search nahi chalti. Wording: ya to search chalao ya mat bolo.
+
+## Test script note (app bug nahi)
+- `read` test me pehli koshish "no send button" (URL typing), script ke retry se send ho gaya.
+
+## Abhi bhi baaki (time cap ya haath se)
+- Leave-chat jab aadha text aa chuka ho; "Aage padho"; download card ka button + file save (card wala case); Bitcoin/sona ka dusra try.
+
+## Saransh
+PASS 4 (R5-1, R5-2, R5-6, R5-10) | FAIL 3 HIGH (R6-1 BTC, R6-2 mausam, R6-3 download follow-up) | 3 MEDIUM (R6-4 gold, R6-5 faltu shuru vakya, R6-6 Wikipedia fact) | 1 LOW. Sabse bada masla: **live-data sawalon (price/mausam/sona) me search results purane ya galat page par aate hain** aur model ke paas koi code-level fallback (read_page chain) nahi hai.

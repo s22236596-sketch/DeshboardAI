@@ -155,9 +155,18 @@ class PickTest {
     private fun item(name: String, url: String = "https://x.org/$name") = DownloadItem(name, url, name.substringAfterLast('.'), -1, "x.org")
 
     @Test fun storeInstallersAreDropped() {
-        val list = listOf(item("APKPure_1.01.5806_apkpure.com.apk"), item("vlc-3.0.apk"), item("uptodown-installer.apk"))
+        val list = listOf(item("APKPure_1.01.5806_apkpure.com.apk"), item("vlc-3.0.apk", "https://get.videolan.org/vlc-3.0.apk"), item("uptodown-installer.apk"))
         val out = Pick.filter(list, "VLC apk")
         assertEquals(listOf("vlc-3.0.apk"), out.map { it.name })
+    }
+
+    @Test fun appFilesOnlyFromTrustedHosts() {
+        val clone = item("vlc-clone.apk", "https://random-site.xyz/vlc-clone.apk")
+        val doc = item("vlc-guide.pdf", "https://random-site.xyz/vlc-guide.pdf")
+        assertEquals(listOf("vlc-guide.pdf"), Pick.filter(listOf(clone, doc), "VLC").map { it.name })
+        // "termuxcommands.com" is not Termux: the site name must BE the asked name
+        assertFalse(Pick.isTrustedApp(item("termux-apk-2026.apk", "https://termuxcommands.com/termux-apk-2026.apk"), listOf("termux", "apk")))
+        assertTrue(Pick.isTrustedApp(item("termux.apk", "https://github.com/termux/termux-app/releases/download/v1/termux.apk"), listOf("termux")))
     }
 
     @Test fun userAskingForAStoreStillGetsIt() {
@@ -199,7 +208,7 @@ class FreshTest {
 
     @Test fun plainQuestionsHaveNoDateFilter() {
         assertEquals(null, Fresh.plan("taj mahal history").range)
-        assertEquals(null, Fresh.plan("latest iphone specs").range)
+        assertEquals("year", Fresh.plan("latest iphone specs").range) // round 5: \"latest\" must not return last year's model
     }
 }
 
@@ -274,5 +283,102 @@ class LinksTest {
     @Test fun codeBlocksAreNotTouched() {
         val t = "```\ncurl https://fake-site.com/x\n```"
         assertEquals(t, Links.clean(t, known))
+    }
+}
+
+class TrustedAppTest {
+    private fun apk(url: String) = DownloadItem("termux.apk", url, "apk")
+
+    @Test fun lookalikeSiteIsDropped() {
+        val out = Pick.filter(
+            listOf(apk("https://www.termuxcommands.com/Termux_apk/termux.apk"), apk("https://github.com/termux/termux-app/releases/download/v1/termux.apk")),
+            "Termux official apk download"
+        )
+        assertEquals(1, out.size)
+        assertEquals("github.com", java.net.URL(out[0].url).host)
+    }
+
+    @Test fun directImageLinkIsSaved() {
+        assertEquals("https://x.org/a.png", Gate.directFileUrl("is image ko download karo https://x.org/a.png"))
+    }
+}
+
+class Round5Test {
+    private val today = java.time.LocalDate.of(2026, 12, 12)
+    private fun hit(title: String, url: String, snip: String = "", date: String = "") = Tavily.Hit(title, url, snip, 0.5, date)
+
+    @Test fun rupeeMeansInr() {
+        assertEquals("1 dollar to rupaye INR Indian rupee", Query.normalize("1 dollar to rupaye"))
+        assertEquals("usd to rupiah", Query.normalize("usd to rupiah"))
+        assertEquals("bitcoin price", Query.normalize("bitcoin price"))
+        assertEquals("dollar to inr rupee", Query.normalize("dollar to inr rupee"))
+    }
+
+    @Test fun datesInTitlesAndUrls() {
+        assertEquals(java.time.LocalDate.of(2026, 2, 25), Fresh.mentionedDate("Delhi weather 25 Feb", today))
+        assertEquals(java.time.LocalDate.of(2026, 10, 20), Fresh.mentionedDate("Bitcoin Price Today: \$81,516.2 (October 20, 2026)", today))
+        assertEquals(java.time.LocalDate.of(2026, 10, 12), Fresh.mentionedDate("daily tech news top 60 october 12 2026", today))
+        assertEquals(java.time.LocalDate.of(2026, 12, 4), Fresh.mentionedDate("rates 2026-12-04", today))
+        assertNull(Fresh.mentionedDate("no date here at all", today))
+    }
+
+    @Test fun staleAndListingResultsAreDropped() {
+        val plan = Fresh.plan("aaj ka mausam")
+        val old = hit("Delhi weather 25 Feb", "https://www.abplive.com/delhi-weather-25-feb")
+        val ok = hit("Delhi weather today", "https://www.ndtv.com/weather/delhi")
+        val list = hit("aaj ka mausam", "https://m.economictimes.com/topic/aaj-ka-mausam")
+        val out = Fresh.clean(listOf(old, ok, list), plan, today)
+        assertEquals(listOf(ok), out)
+        // nothing fresh at all: keep what exists, never return an empty list
+        assertEquals(listOf(old), Fresh.clean(listOf(old), plan, today))
+        assertTrue(Fresh.allStale(listOf(old), today))
+        assertFalse(Fresh.allStale(listOf(old, ok), today))
+    }
+
+    @Test fun listingAndJunk() {
+        assertTrue(Fresh.isListing("https://www.timesbull.com/tag/aaj-ka-mausam/page/29"))
+        assertFalse(Fresh.isListing("https://www.ndtv.com/weather/delhi"))
+        assertTrue(Fresh.isJunk("https://webhook.site/abc"))
+        assertTrue(Fresh.isJunk("https://www.facebook.com/x/posts/1"))
+        assertFalse(Fresh.isJunk("https://www.ndtv.com/"))
+    }
+
+    @Test fun moneyQueriesKeepTrustedSitesOnly() {
+        val hits = listOf(
+            hit("a", "https://convextrade.com/btc"), hit("b", "https://crypto.com/price/bitcoin"),
+            hit("c", "https://coincoverage.org/btc"), hit("d", "https://www.coindesk.com/price/bitcoin")
+        )
+        assertEquals(listOf("https://crypto.com/price/bitcoin", "https://www.coindesk.com/price/bitcoin"), Fresh.prefer(hits, "Bitcoin price today").map { it.url })
+        assertEquals(hits, Fresh.prefer(hits, "best phone under 15000"))
+    }
+
+    @Test fun latestGetsAYearWindow() {
+        assertEquals("year", Fresh.plan("iPhone aur Pixel ke latest models compare karo").range)
+        assertEquals("news", Fresh.plan("aaj ki latest news").topic)
+    }
+
+    @Test fun boilerplateLinks() {
+        assertTrue(Readable.isBoilerplate(Link("Main page", "https://en.wikipedia.org/wiki/Main_Page")))
+        assertTrue(Readable.isBoilerplate(Link("Log in", "https://en.wikipedia.org/w/index.php?title=Special:UserLogin&returnto=India")))
+        assertTrue(Readable.isBoilerplate(Link("Donate", "https://donate.wikimedia.org/?x=1")))
+        assertFalse(Readable.isBoilerplate(Link("South Asia", "https://en.wikipedia.org/wiki/South_Asia")))
+        assertFalse(Readable.isBoilerplate(Link("List of countries by area", "https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_area")))
+    }
+
+    @Test fun chatTitles() {
+        assertEquals("Naya Chat", Title.make(null))
+        assertEquals("Delhi ka mausam", Title.make("Delhi ka mausam"))
+        assertTrue(Title.make("https://thisdomaindoesnotexist98765.com padho").contains("thisdomaindoesnotexist98765.com"))
+        assertTrue(Title.make("https://example.com").contains("example.com"))
+        assertTrue(Title.make("https://www.wikipedia.org/wiki/India ye page padho aur 5 points batao").startsWith("ye page padho"))
+    }
+
+    @Test fun followUpDownloadUsesLastCard() {
+        val card = "https://example.com/vlc.apk"
+        assertEquals(card, Gate.followUpDownload("Haan ab isko download karo", card))
+        assertNull(Gate.followUpDownload("WhatsApp download karo", card))
+        assertNull(Gate.followUpDownload("isko download mat karo", card))
+        assertNull(Gate.followUpDownload("ab download karo https://y.com/b.pdf", card))
+        assertNull(Gate.followUpDownload("isko download karo", null))
     }
 }

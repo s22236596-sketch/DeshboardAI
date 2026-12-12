@@ -95,9 +95,21 @@ object Gate {
         if (!allowDownload(text)) return null
         for (m in URL_IN_TEXT.findAll(text)) {
             val u = Urls.clean(m.value) ?: continue
-            if (Readable.fileExt(u) != null) return u
+            if (Readable.fileExt(u) != null || Readable.isImageUrl(u)) return u
         }
         return null
+    }
+
+    private val REF = Regex("\\b(isko|ise|isse|usko|use|yeh|ye|wo|woh|it|this|that|pehla|pehli|first|wahi|same|haan|han|yes|ab|abhi|now)\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * "ab isko download karo" with no link of its own means the file card of the previous reply (round-5: the model refused with
+     * a made-up \"security\" reason). Only short messages that point back (isko / ye / ab) count, never \"WhatsApp download karo\".
+     */
+    fun followUpDownload(text: String, lastCardUrl: String?): String? {
+        if (lastCardUrl == null || URL_IN_TEXT.containsMatchIn(text)) return null
+        if (words(text).size > 8 || !REF.containsMatchIn(text)) return null
+        return if (allowDownload(text)) lastCardUrl else null
     }
 
     private val NEEDS_WEB = Regex(

@@ -98,6 +98,8 @@ class WebTools(
                 }
                 r.ok && mime == "application/pdf" -> { /* handled by Tavily extract below */ }
                 r.ok -> throw ToolError("Ye ${mime.ifEmpty { "unknown" }} file hai, padhne layak page nahi. Download chahiye to find_downloads use karo.")
+                // A page that is really gone must not be "rescued" by the Tavily fallback (round-5: a 404 was read as the home page).
+                r.code == 404 || r.code == 410 -> throw ToolError("Ye page maujood nahi hai (HTTP ${r.code}). Link galat hai ya page hata diya gaya hai.")
                 else -> err = ToolError("Site ne HTTP ${r.code} diya.")
             }
         } catch (e: ToolError) {
@@ -124,7 +126,7 @@ class WebTools(
     // ---------------------------------------------------------------- tools
 
     private fun webSearch(a: JSONObject): String {
-        val q = a.str("query")
+        val q = Query.normalize(a.str("query"))
         if (q.isBlank()) throw ToolError("Search ke liye query chahiye.")
         val plan = Fresh.plan(q)
         val live = plan.maxAgeHours != null
@@ -143,6 +145,9 @@ class WebTools(
             val more = try { tavily().search(q, topic, if (range == "day") "week" else null, maxResults = 5, answer = true) } catch (_: ToolError) { null }
             if (more != null) r = r.copy(answer = r.answer.ifBlank { more.answer }, hits = (r.hits + more.hits).distinctBy { Urls.key(it.url) }.take(5))
         }
+        val today = java.time.LocalDate.now()
+        val stale = (live || plan.range == "day") && Fresh.allStale(r.hits, today)
+        r = r.copy(hits = Fresh.prefer(Fresh.clean(r.hits, plan, today), q))
         if (r.hits.isEmpty()) return "Koi result nahi mila. Query badal kar try karo."
         val fresh = range != null || live
         return buildString {
@@ -158,6 +163,7 @@ class WebTools(
             if (fresh && r.hits.any { it.date.isBlank() }) {
                 append("\n\nNote: jin results par date nahi hai unki taazgi confirm nahi. Price/news batate waqt source ka naam aur date likho; date na ho to saaf bolo ki date confirm nahi.")
             }
+            if (stale) append("\n\nDhyan do: in sab results par purani date hai. User ko saaf batao ki aaj ka taaza data nahi mila; purani value ko aaj ki mat bolo.")
             if (live) append("\n\nYe badalne wali value hai: sabse bharosemand EK source ki value do, uska naam likho, alag sources ke number mat milao.")
             append("\n\nLink likhna ho to upar ka URL bilkul waisa hi copy karo, khud koi URL mat banao.")
             append("\n\nJawab me sirf upar di gayi [n] numbering se cite karo, aur [n] wahi lagao jis source se wo baat li hai. Poori detail ke liye read_page(url) use karo.")
@@ -200,7 +206,8 @@ class WebTools(
         val filter = a.str("filter").lowercase()
         val pg = step("links", "Links on ${hostOf(raw)}", raw) { load(raw) }
         val d = pg.data ?: return "Is page ke links nahi mil sake (page sirf text me extract hua)."
-        val sel = d.links.filter { filter.isEmpty() || it.text.lowercase().contains(filter) || it.url.lowercase().contains(filter) }.take(15)
+        val useful = d.links.filter { !Readable.isBoilerplate(it) }.distinctBy { Urls.key(it.url) }.ifEmpty { d.links }
+        val sel = useful.filter { filter.isEmpty() || it.text.lowercase().contains(filter) || it.url.lowercase().contains(filter) }.take(15)
         return buildString {
             if (sel.isEmpty()) append("Koi matching link nahi mila.") else {
                 append("Links on ").append(Urls.host(pg.url)).append(":\n")
@@ -229,7 +236,7 @@ class WebTools(
         val t = a.str("query").ifBlank { a.str("url") }
         if (t.isBlank()) throw ToolError("Kya download dhundna hai? query ya page URL do.")
         // The user gave a direct file link: no search needed. If they also said "download", just save it.
-        val direct = if (looksLikeUrl(t)) Urls.clean(t)?.takeIf { Readable.fileExt(it) != null } else null
+        val direct = if (looksLikeUrl(t)) Urls.clean(t)?.takeIf { Readable.fileExt(it) != null || Readable.isImageUrl(it) } else null
         if (direct != null && allowDownload) return downloadFile(JSONObject().put("url", direct))
 
         val found = ArrayList<Pair<String, String>>() // url to label
@@ -291,7 +298,7 @@ class WebTools(
                     val good = if (keepUnknown) null else r
                     val name = Downloader.nameFor(good?.disposition, good?.url ?: url, good?.mime ?: "").ifBlank { label }
                     val ext = Readable.fileExt(url) ?: name.substringAfterLast('.', "").lowercase().take(6)
-                    DownloadItem(name, good?.url ?: url, ext, good?.length ?: -1, Urls.host(url))
+                    DownloadItem(name, if (Readable.fileExt(url) != null) url else good?.url ?: url, ext, good?.length ?: -1, Urls.host(url))
                 })
             }
             return futures.mapNotNull { f ->
