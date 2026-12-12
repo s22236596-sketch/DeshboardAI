@@ -127,15 +127,24 @@ class WebTools(
         val q = a.str("query")
         if (q.isBlank()) throw ToolError("Search ke liye query chahiye.")
         val plan = Fresh.plan(q)
-        val topic = if (a.str("topic").equals("news", true)) "news" else plan.topic
-        val range = a.str("time_range").lowercase().takeIf { it in setOf("day", "week", "month", "year") } ?: plan.range
-        var r = step("search", "Searching: ${q.take(60)}") { tavily().search(q, topic, range, maxResults = 5, answer = true) }
-        if (r.hits.isEmpty() && (range != null || topic == "news")) {
-            // Too strict a date filter found nothing: retry once without it.
-            r = try { tavily().search(q, "general", null, maxResults = 5, answer = true) } catch (_: ToolError) { r }
+        val live = plan.maxAgeHours != null
+        val topic = if (!live && a.str("topic").equals("news", true)) "news" else plan.topic
+        val range = if (live) null else a.str("time_range").lowercase().takeIf { it in setOf("day", "week", "month", "year") } ?: plan.range
+        var r = step("search", "Searching: ${q.take(60)}") {
+            try {
+                tavily().search(q, topic, range, maxResults = 5, answer = true, maxAgeHours = plan.maxAgeHours)
+            } catch (e: ToolError) {
+                if (!live) throw e
+                tavily().search(q, topic, null, maxResults = 5, answer = true)
+            }
+        }
+        if (r.hits.size < 3 && (range != null || topic == "news")) {
+            // A strict date filter left too little (round-4 bug R4-5: "top news" from one page): widen it and add.
+            val more = try { tavily().search(q, topic, if (range == "day") "week" else null, maxResults = 5, answer = true) } catch (_: ToolError) { null }
+            if (more != null) r = r.copy(answer = r.answer.ifBlank { more.answer }, hits = (r.hits + more.hits).distinctBy { Urls.key(it.url) }.take(5))
         }
         if (r.hits.isEmpty()) return "Koi result nahi mila. Query badal kar try karo."
-        val fresh = range != null
+        val fresh = range != null || live
         return buildString {
             append("Search results for \"").append(q).append("\":\n")
             if (r.answer.isNotBlank()) append("Quick summary (unverified, check with sources): ").append(r.answer.take(400)).append("\n")
@@ -143,11 +152,14 @@ class WebTools(
                 val n = evidence.cite(h.url, h.title, h.snippet)
                 append('\n').append('[').append(n).append("] ").append(h.title.take(100)).append(" - ").append(Urls.host(h.url))
                 if (h.date.isNotBlank()) append(" (").append(h.date.take(10)).append(')')
+                append('\n').append("URL: ").append(h.url)
                 append('\n').append(h.snippet.replace(Regex("\\s+"), " ").take(300))
             }
             if (fresh && r.hits.any { it.date.isBlank() }) {
                 append("\n\nNote: jin results par date nahi hai unki taazgi confirm nahi. Price/news batate waqt source ka naam aur date likho; date na ho to saaf bolo ki date confirm nahi.")
             }
+            if (live) append("\n\nYe badalne wali value hai: sabse bharosemand EK source ki value do, uska naam likho, alag sources ke number mat milao.")
+            append("\n\nLink likhna ho to upar ka URL bilkul waisa hi copy karo, khud koi URL mat banao.")
             append("\n\nJawab me sirf upar di gayi [n] numbering se cite karo, aur [n] wahi lagao jis source se wo baat li hai. Poori detail ke liye read_page(url) use karo.")
         }.also { onChange() }
     }
@@ -353,7 +365,7 @@ class WebTools(
         override fun execute(paramsJsonString: String): String {
             val args = try { JSONObject(paramsJsonString) } catch (_: Exception) { JSONObject() }
             return try {
-                run(args)
+                run(args).also { out -> if (!out.startsWith("Error:")) synchronized(seen) { seen.addAll(Links.find(out)) } }
             } catch (e: ToolError) {
                 "Error: ${e.message}"
             } catch (e: Exception) {
@@ -389,6 +401,11 @@ class WebTools(
             Fn("get_datetime", "Get today's date, time and time zone of the phone.", emptyList(), emptyList(), this::datetime)
         )
     }
+
+    private val seen = LinkedHashSet<String>()
+
+    /** URLs that appeared in successful tool results while answering this message. */
+    fun knownUrls(): List<String> = synchronized(seen) { seen.toList() }
 
     fun providers(): List<ToolProvider> = fns.map { tool(it) }
 

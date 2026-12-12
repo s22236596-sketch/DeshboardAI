@@ -33,6 +33,10 @@ class Evidence {
 
     @Synchronized fun sourceCount(): Int = sources.size
 
+    @Synchronized fun ranTools(): Boolean = steps.isNotEmpty()
+
+    @Synchronized fun urls(): List<String> = sources.map { it.url } + downloads.map { it.url } + images.map { it.url }
+
     @Synchronized fun isEmpty(): Boolean = sources.isEmpty() && images.isEmpty() && downloads.isEmpty() && steps.isEmpty()
 
     /** Registers a page as a numbered source and returns its [n] (re-uses the number when the url is already known). */

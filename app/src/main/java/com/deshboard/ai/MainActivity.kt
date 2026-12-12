@@ -144,6 +144,7 @@ import com.deshboard.ai.web.Join
 import com.deshboard.ai.web.Urls
 import com.deshboard.ai.web.Tavily
 import com.deshboard.ai.web.ToolError
+import com.deshboard.ai.web.Links
 import com.deshboard.ai.web.WebTools
 
 internal object Dsh {
@@ -542,7 +543,12 @@ private fun DeshboardApp() {
                     acc.append(piece)
                     if (stream) setReply(replyId, shown())
                 }
-                setReply(replyId, shown().ifBlank { "(Model ne khaali jawab diya.)" })
+                var answer = shown()
+                if (tools != null && ev.ranTools()) {
+                    val said = pairs.map { it.second } + prompt
+                    answer = Links.clean(answer, tools.knownUrls() + ev.urls() + said.flatMap { Links.find(it) + Links.bareDomains(it) })
+                }
+                setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {
                 if (combined().isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, shown())

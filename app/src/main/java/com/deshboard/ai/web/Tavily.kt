@@ -50,7 +50,8 @@ class Tavily(
         maxResults: Int = 5,
         depth: String = "basic",
         images: Boolean = false,
-        answer: Boolean = true
+        answer: Boolean = true,
+        maxAgeHours: Int? = null
     ): SearchResult {
         val b = JSONObject()
         b.put("query", query.take(380))
@@ -61,6 +62,7 @@ class Tavily(
         b.put("include_images", images)
         if (images) b.put("include_image_descriptions", true)
         if (timeRange != null && timeRange in setOf("day", "week", "month", "year")) b.put("time_range", timeRange)
+        if (maxAgeHours != null) b.put("max_age_hours", maxAgeHours.coerceIn(1, 720))
         val j = post("/search", b)
         val hits = ArrayList<Hit>()
         j.optJSONArray("results")?.let { arr ->

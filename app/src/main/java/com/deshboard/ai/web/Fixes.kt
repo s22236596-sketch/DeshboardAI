@@ -44,22 +44,62 @@ object Pick {
     }
 }
 
-/** Decides when a search must ask for fresh results (round-2 bug R2-4: five different stale Bitcoin prices). */
+/**
+ * Decides how fresh a search must be. Live pages (prices, weather) keep an old publish date, so Tavily's time_range
+ * drops exactly those pages; they need max_age_hours instead (round-4 bugs R4-2, R4-4).
+ */
 object Fresh {
-    data class Plan(val topic: String, val range: String?)
+    data class Plan(val topic: String, val range: String?, val maxAgeHours: Int? = null)
 
-    private val LIVE = Regex(
-        "\\b(price|rate|rates|bhav|bhaav|kimat|keemat|exchange|stock|share|sensex|nifty|bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|petrol|diesel|dollar|usd|score|scores|live|weather|mausam|temperature)\\b",
-        RegexOption.IGNORE_CASE
-    )
-    private val NEWS = Regex("\\b(news|khabar|khabrein|headlines?|breaking|samachar)\\b", RegexOption.IGNORE_CASE)
-    private val TODAY = Regex("\\b(aaj|today|abhi|right now|this moment)\\b", RegexOption.IGNORE_CASE)
+    private fun words(list: String) = Regex("\\b($list)\\b", RegexOption.IGNORE_CASE)
+
+    private val NEWS = words("news|khabar|khabrein|headlines?|breaking|samachar")
+    private val SPORT = words("score|scores|match|cricket|ipl|football")
+    private val WEATHER = words("weather|mausam|temperature|temprature")
+    private val PRICE = words("price|rate|rates|bhav|bhaav|kimat|keemat|exchange|stock|share|sensex|nifty|bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|petrol|diesel|dollar|usd")
+    private val TODAY = words("aaj|today|abhi|right now|this moment")
 
     fun plan(query: String): Plan = when {
         NEWS.containsMatchIn(query) -> Plan("news", if (TODAY.containsMatchIn(query)) "day" else "week")
-        LIVE.containsMatchIn(query) -> Plan("general", "day")
+        SPORT.containsMatchIn(query) -> Plan("news", "week")
+        WEATHER.containsMatchIn(query) -> Plan("general", null, 3)
+        PRICE.containsMatchIn(query) -> Plan("general", null, 6)
         TODAY.containsMatchIn(query) -> Plan("general", "week")
         else -> Plan("general", null)
+    }
+}
+
+/** A small model invents addresses (round-4 bug R4-1). Only URLs that a tool or the user really gave may stay. */
+object Links {
+    private val URL = Regex("""https?://[^\s<>"'`)\]]+""", RegexOption.IGNORE_CASE)
+    private val DOMAIN = Regex("""\b([a-z0-9-]+\.)+(com|org|net|in|io|dev|app|gov|edu|co)\b""", RegexOption.IGNORE_CASE)
+
+    fun find(text: String): List<String> = URL.findAll(text).map { it.value.trimEnd('.', ',', ';', ':', '!', '?', '*') }.toList()
+
+    /** Domains the user typed without "https://" ("python.org par jao"). */
+    fun bareDomains(text: String): List<String> = DOMAIN.findAll(text).map { "https://" + it.value }.toList()
+
+    private fun norm(u: String) = u.substringAfter("://").removePrefix("www.").trimEnd('/').lowercase()
+    private fun host(u: String) = norm(u).substringBefore('/').substringBefore('?')
+    private fun site(u: String): String {
+        val p = host(u).split('.')
+        val n = if (p.size > 2 && p.last().length == 2 && p[p.size - 2].length <= 3) 3 else 2
+        return p.takeLast(n).joinToString(".")
+    }
+
+    fun clean(text: String, known: Collection<String>): String {
+        if (!text.contains("://")) return text
+        val real = known.mapNotNull { find(it).firstOrNull() }
+        val keys = real.map { norm(it) }.toSet()
+        val hosts = real.map { host(it) }.toSet()
+        return text.split("```").mapIndexed { i, part ->
+            if (i % 2 == 1) part else URL.replace(part) { m ->
+                val u = m.value.trimEnd('.', ',', ';', ':', '!', '?', '*')
+                val tail = m.value.substring(u.length)
+                val ok = norm(u) in keys || (norm(u) == host(u) && host(u) in hosts)
+                (if (ok) u else real.firstOrNull { site(it) == site(u) } ?: "(link confirm nahi hua)") + tail
+            }
+        }.joinToString("```")
     }
 }
 

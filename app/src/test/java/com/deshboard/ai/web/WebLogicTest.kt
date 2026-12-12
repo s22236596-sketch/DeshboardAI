@@ -177,10 +177,17 @@ class PickTest {
 }
 
 class FreshTest {
-    @Test fun pricesAskForToday() {
-        assertEquals("day", Fresh.plan("bitcoin price").range)
-        assertEquals("general", Fresh.plan("bitcoin price").topic)
-        assertEquals("day", Fresh.plan("aaj sone ka bhav").range)
+    @Test fun livePagesUseMaxAgeNotDateFilter() {
+        for (q in listOf("bitcoin price", "aaj sone ka bhav", "delhi weather today")) {
+            assertEquals(null, Fresh.plan(q).range)
+            assert(Fresh.plan(q).maxAgeHours != null)
+        }
+    }
+
+    @Test fun scoresUseNewsTopic() {
+        val p = Fresh.plan("India cricket team latest match score")
+        assertEquals("news", p.topic)
+        assertEquals("week", p.range)
     }
 
     @Test fun newsUsesNewsTopic() {
@@ -242,5 +249,30 @@ class DirectUrlTest {
         assertTrue(Gate.needsWeb("aaj ki news batao"))
         assertTrue(Gate.needsWeb("https://example.com padho"))
         assertFalse(Gate.needsWeb("python me list kaise banate hain"))
+    }
+}
+
+class LinksTest {
+    private val known = listOf("https://hindi.goodreturns.in/gold-rates/delhi.html", "https://en.wikipedia.org/wiki/A_(b)")
+
+    @Test fun realLinksStay() {
+        val t = "dekho https://hindi.goodreturns.in/gold-rates/delhi.html. aur https://en.wikipedia.org/wiki/A_(b)"
+        assertEquals(t, Links.clean(t, known))
+    }
+
+    @Test fun inventedPageBecomesRealPageOfSameSite() {
+        assertEquals(
+            "https://hindi.goodreturns.in/gold-rates/delhi.html",
+            Links.clean("https://goodreturns.in/gold-price-in-delhi-today", known)
+        )
+    }
+
+    @Test fun unknownSiteIsRemoved() {
+        assertEquals("yahan (link confirm nahi hua).", Links.clean("yahan https://fake-site.com/x.", known))
+    }
+
+    @Test fun codeBlocksAreNotTouched() {
+        val t = "```\ncurl https://fake-site.com/x\n```"
+        assertEquals(t, Links.clean(t, known))
     }
 }
