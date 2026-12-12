@@ -52,15 +52,15 @@ object Llm {
             gate.withLock {
               withContext(Dispatchers.Default) {
                 closeEngine()
-                val e = Engine(
+                fun start(tokens: Int?) = Engine(
                     EngineConfig(
                         modelPath = file.absolutePath,
                         backend = if (gpu) Backend.GPU() else Backend.CPU(),
+                        maxNumTokens = tokens,
                         cacheDir = ctx.cacheDir.absolutePath
                     )
-                )
-                e.initialize()
-                engine = e
+                ).also { it.initialize() }
+                engine = try { start(6144) } catch (t: Exception) { start(null) }
               }
             }
             loadedId = module.id
@@ -103,7 +103,10 @@ object Llm {
             out.add(p)
         }
         if (out.isNotEmpty() && out.last().first) out.removeAt(out.size - 1)
-        return out
+        // Small context window: keep only the newest turns, long ones cut short.
+        var used = 0
+        return out.asReversed().map { it.first to it.second.take(900) }
+            .takeWhile { used += it.second.length; used <= 3000 }.asReversed().dropWhile { !it.first }
     }
 
     /** Streams reply pieces to [onToken] on the main thread. Cancel the calling coroutine to stop. */

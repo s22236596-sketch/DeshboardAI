@@ -33,7 +33,7 @@ object Models {
     }
 
     fun reply(ctx: Context, list: List<M>, start: Boolean): String {
-        val links = list.joinToString("\n") { "- [${it.name} model, ${it.gb} (.litertlm)](${it.url})" }
+        val links = list.joinToString("\n") { "- [${it.name} ${if (it.file.endsWith(".apk")) "APK (official GitHub)" else "model, ${it.gb} (.litertlm)"}](${it.url})" }
         var note = "Jo chahiye uske link par tap karo, ya likho \"gemma 4b download karo\"."
         if (start && list.size == 1) note = try {
             val m = list[0]
@@ -49,11 +49,11 @@ object Models {
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "DeshboardAI/${m.file}")
             )
             (if (running) "Ye download pehle se chal raha hai." else "Download shuru ho gaya, notification me progress dekho.") +
-                " Poora hone par Modules me jaakar Download/DeshboardAI/${m.file} import karo."
+                if (m.file.endsWith(".apk")) " Poora hone par notification par tap karke install karo." else " Poora hone par Modules me jaakar Download/DeshboardAI/${m.file} import karo."
         } catch (t: Throwable) {
             "Download shuru nahi ho paya (${t.message}). Link par tap karke browser se lo."
         }
-        return "Aapke app me .litertlm file lagti hai:\n\n$links\n\n$note"
+        return "Download link:\n\n$links\n\n$note"
     }
 }
 

@@ -140,6 +140,7 @@ import com.deshboard.ai.web.DownloadItem
 import com.deshboard.ai.web.Downloader
 import com.deshboard.ai.web.MakeFile
 import com.deshboard.ai.web.Models
+import com.deshboard.ai.web.Actions
 import androidx.compose.ui.text.style.TextDecoration
 import com.deshboard.ai.web.ToolLeak
 import androidx.compose.ui.text.LinkAnnotation
@@ -535,7 +536,14 @@ private fun DeshboardApp() {
         val make = resumeId == null && MakeFile.wants(prompt, prevBlock != null)
         val saveNow = if (make && MakeFile.refersBack(prompt)) prevBlock else null
         val gemma = if (resumeId == null && !make) Models.pick(prompt, history.filter { it.fromUser && it.text != prompt }.takeLast(4).map { it.text }) else null
-        val useTools = gemma == null && !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
+        val norm = Actions.fix(prompt)
+        val prevMsg = history.lastOrNull { !it.fromUser && it.text.isNotBlank() }
+        val now = java.util.Calendar.getInstance()
+        val alarm = if (resumeId == null) Actions.alarm(norm, now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE)) else null
+        val fromReply = if (resumeId == null && prevMsg != null) Actions.fromReply(norm, prevMsg.text, historyText(prevMsg)) else null
+        val app = if (resumeId == null && webOn) Actions.appToGet(norm) else null
+        val handled = alarm != null || fromReply != null || app == "termux"
+        val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
@@ -543,7 +551,7 @@ private fun DeshboardApp() {
         // "ab isko download karo" with no card to point at: find the file again from the earlier question (round-6 R6-3).
         val lookUp = if (webOn && resumeId == null && directUrl == null && Gate.isFollowUpDownload(prompt)) {
             Gate.downloadTopic(history.filter { it.fromUser }.map { it.text })
-        } else null
+        } else null ?: app?.takeIf { it != "termux" && key.isNotBlank() }?.let { "$it apk" }
         // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
         val trackEv = useTools || directUrl != null || lookUp != null
@@ -566,6 +574,10 @@ private fun DeshboardApp() {
                 }
                 if (saveNow != null) {
                     setReply(replyId, withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, saveNow) })
+                    return@launch
+                }
+                if (handled) {
+                    setReply(replyId, withContext(Dispatchers.IO) { Actions.run(appCtx, alarm, fromReply) })
                     return@launch
                 }
                 if (appOnly && tools != null) {
