@@ -157,6 +157,8 @@ import com.deshboard.ai.web.ToolError
 import com.deshboard.ai.web.Links
 import com.deshboard.ai.web.Polish
 import com.deshboard.ai.web.Hub
+import com.deshboard.ai.web.Need
+import com.deshboard.ai.web.Self
 import com.deshboard.ai.web.WebTools
 import com.deshboard.ai.web.Title
 
@@ -558,13 +560,20 @@ private fun DeshboardApp() {
         val fromReply = if (resumeId == null && prevMsg != null) Actions.fromReply(norm, prevMsg.text, historyText(prevMsg)) else null
         val app = if (resumeId == null && webOn) Actions.appToGet(norm) else null
         val newName = if (resumeId == null && alarm == null) Actions.name(norm) else null
-        val handled = alarm != null || fromReply != null || app == "termux" || newName != null
+        // The clock and "what can you do" are answered by the app from fixed text (a 2B model invents both).
+        val selfReply = if (resumeId == null && !make && gemma == null && alarm == null && fromReply == null && app != "termux" && newName == null) {
+            Self.reply(prompt, java.time.ZonedDateTime.now())
+        } else null
+        val handled = alarm != null || fromReply != null || app == "termux" || newName != null || selfReply != null
         val earlier = history.filter { it.fromUser && it.text != prompt }.takeLast(5).map { it.text }
         // "Haa" / "Karo" after an offer carries the earlier question (and needs the tools again).
         val pending = if (resumeId == null) Gate.pending(norm, prevMsg?.text, earlier) else null
         val topic = pending ?: Hub.topic(norm, earlier)
         val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null &&
             (pending != null || Gate.wantsTools(prompt, prompt.startsWith("File \"")))
+        // Round 12: questions whose answer changes every few months (best phone, prices, office holders, new models, live data)
+        // are never answered from the model's memory: the app searches first and the model writes from the results.
+        val needKind = if (resumeId == null && !handled && gemma == null && !make && pending == null && !Gate.forbidsWeb(prompt)) Need.kind(prompt) else Need.Kind.NONE
         // "Image ke saath batao": the app finds pictures of what the last reply listed, so the answer is never empty.
         val imageNames = if (resumeId == null && webOn && key.isNotBlank() && ImageRules.isFollowUp(norm)) {
             history.lastOrNull { !it.fromUser }?.let { ImageRules.namesFrom(it.text, Evidence.parse(it.extra).sources) }.orEmpty()
@@ -580,9 +589,10 @@ private fun DeshboardApp() {
         // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
         val trackEv = useTools || directUrl != null || lookUp != null || imageNames.isNotEmpty()
+        val needSearch = needKind != Need.Kind.NONE && useTools && directUrl == null && lookUp == null && imageNames.isEmpty()
         val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(pending ?: prompt), earlier = earlier + (pending ?: norm)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
-        val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
-        val system = systemPrompt(hinglish, userName) + (if (useTools) webPrompt() else "") +
+        val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && (Gate.needsWeb(prompt) || needKind != Need.Kind.NONE)
+        val system = systemPrompt(hinglish, userName) + Self.PROMPT + Need.PROMPT + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
                 "If the user wants live or online information, say clearly that you cannot browse right now and tell them to turn on " +
                 "\"Web search & read\" and add the Tavily key in Settings. Do not pretend to search or invent current facts." else "")
@@ -628,7 +638,9 @@ private fun DeshboardApp() {
                     return@launch
                 }
                 if (handled) {
-                    if (newName != null) {
+                    if (selfReply != null) {
+                        reveal(replyId, selfReply)
+                    } else if (newName != null) {
                         userName = newName
                         store.putStr("name", newName)
                         reveal(replyId, "Theek hai, ab se main aapko $newName bulaunga. Ye naam app me save ho gaya, kabhi bhi badal sakte ho.")
@@ -661,7 +673,19 @@ private fun DeshboardApp() {
                         "\n\n(App ne ye download already kar diya. $res Ab user ko chhote me confirm karo. Koi tool call mat karo.)"
                     }
                 }
-                val toolList = if (directUrl != null) emptyList<com.google.ai.edge.litertlm.ToolProvider>() else (tools?.providers() ?: emptyList())
+                var searchedFor = false
+                var searchFailed = false
+                if (needSearch && tools != null) {
+                    // The app decides to search; the model only writes the answer from the results.
+                    statusText = "Internet par dhoondh raha hoon…"
+                    val q = Need.searchQuery(needKind, prompt, java.time.LocalDate.now())
+                    val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest("web_search", org.json.JSONObject().put("query", q)) }.getOrElse { "Error: " + it.message } }
+                    statusText = ""
+                    searchedFor = true
+                    searchFailed = found.startsWith("Error:")
+                    effectivePrompt = Need.answerPrompt(prompt, topic, found, needKind)
+                }
+                val toolList = if (directUrl != null || searchedFor) emptyList<com.google.ai.edge.litertlm.ToolProvider>() else (tools?.providers() ?: emptyList())
                 Llm.generate(pairs, effectivePrompt, system, toolList) { piece ->
                     acc.append(piece)
                     draw()
@@ -684,6 +708,24 @@ private fun DeshboardApp() {
                         draw()
                     }
                 }
+                // The model listed product models from its own memory: search now and write the answer again from the results.
+                var memoryDraft = false
+                if (resumeId == null && !make && !searchedFor && !ev.ranTools() && gemma == null && !handled && !Gate.forbidsWeb(prompt) &&
+                        !Need.howTo(prompt) && Need.looksFromMemory(shown())) {
+                    memoryDraft = true
+                    if (useTools && tools != null) {
+                        statusText = "Internet par dhoondh raha hoon…"
+                        val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest("web_search", org.json.JSONObject().put("query", Need.query(prompt, java.time.LocalDate.now()))) }.getOrElse { "Error: " + it.message } }
+                        statusText = ""
+                        searchedFor = true
+                        searchFailed = found.startsWith("Error:")
+                        acc.setLength(0)
+                        Llm.generate(pairs, Need.answerPrompt(prompt, topic, found, Need.Kind.RECOMMEND), system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
+                            acc.append(piece)
+                            draw()
+                        }
+                    }
+                }
                 var answer = shown()
                 if (tools != null && ev.ranTools()) {
                     val said = pairs.map { it.second } + prompt
@@ -693,6 +735,11 @@ private fun DeshboardApp() {
                 if (useTools) answer = Hub.fixAnswer(Polish.reply(answer))
                 // Links the model left out are added, so a link request never ends without one.
                 if (tools != null && tools.missingLinks(answer)) answer = (if (answer == Polish.NOTHING) "" else answer + "\n\n") + tools.linkBlock()
+                // A fixed note, so a remembered answer is never mistaken for current facts.
+                if (resumeId == null && !make && gemma == null && answer.isNotBlank() && answer != Polish.NOTHING) {
+                    if (searchedFor && searchFailed) answer += Need.NOTE_FAILED
+                    else if (!searchedFor && !ev.ranTools() && (needKind != Need.Kind.NONE || memoryDraft) && !Gate.forbidsWeb(prompt)) answer += Need.NOTE
+                }
                 if (make) MakeFile.extract(answer, prompt)?.let { b -> answer += "\n\n" + withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, b) } }
                 setReply(replyId, answer.ifBlank {
                     if (Evidence.parse(ev.toJson()).images.isNotEmpty()) "Ye rahi images:"

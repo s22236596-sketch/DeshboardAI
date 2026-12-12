@@ -557,3 +557,26 @@ Natija: slow cores par chale to prompt padhna ~2x slow. Thread count 4 theek (pi
 
 Test: 101 unit tests, fail 0, skip 5 (network wale). Build 0.5.2 OK.
 Baaki (phone par): 0.5.2 install; image search se 3+ image; "Image ke saath batao"; model load ke baad app switch karke wapas; agar app atke to Downloads/DeshboardAI me stall-/crash- file bhejo.
+
+## Round 12 (13 Dec) - purani yaaddasht se jawab + time / "kya kar sakte ho" (0.5.3, versionCode 20)
+
+Trigger: "40k me achha phone" par Nothing Phone (2a) / Galaxy M34 / Nord CE 4 aaye (December 2026 me). Wajah: search karna hai ya nahi, ye 2B model par chhoda tha, jiski jaankari 2024 tak ki hai. Isi tarah model apne se time bata deta tha aur Termux "chalane" ka wada kar deta tha.
+
+Pichle AI ki limit khatam hone par web/Need.kt aur web/Self.kt likhe gaye the par kahin juday nahi the, test bhi nahi the. Is round me:
+- R12-1 web/Need.kt jodi (MainActivity.startGeneration me): phone / laptop / price / "best" / naye model / pm-ceo-jaise pad / live data wale sawal par ab APP khud pehle search chalata hai, model sirf results se jawab likhta hai (tool call band). Search fail ho to model ko batana padta hai, aur jawab ke neeche fixed note (NOTE_FAILED) jodta hai.
+- R12-2 Model ka apna jawab agar 3 ya zyada product-model naam (Galaxy M34, Nord CE 4 ...) ginaye to app search chala kar dobara likhwata hai (how-to / code sawal aur "search mat karo" par nahi).
+- R12-3 Internet band ya Tavily key nahi ho to jawab ke neeche fixed note: "ye jawab purani yaaddasht se hai".
+- R12-4 System prompt me do chhoti line (Need.PROMPT, Self.PROMPT): model ki jaankari purani hai, aur wo Termux / phone control / PDF-PNG-DOCX-APK banana nahi kar sakta.
+- R12-5 web/Self.kt jodi: "time batao" / "aaj kya din hai" ka jawab phone ki ghadi se app deta hai; "tum kya kya kar sakte ho", "termux control karo", "pdf bana do" ka fixed saccha jawab.
+- R12-6 Need.kt me do sudhar: "match / result / score" aur "rate / cost" jaise shabd programming sawal ("regex match kaise kare", "api rate limit kaise handle kare") par search na chalayein (kaise / install / code jaise how-to par band). Pad-wale sawal ("india ka pm kaun hai") ke search me saal jodta hai.
+
+Test: Round12Test 8/8, total 109 unit tests, fail 0, skip 0 (DSH_LIVE=1). Build 0.5.3 OK.
+
+## Phone par test karna baaki (0.5.3)
+1. "40k me achha phone batao" -> pehle "Internet par dhoondh raha hoon...", phir results wale 3-5 phone + [n] sources; koi purana model yaad se nahi.
+2. Internet / Tavily key band karke wahi sawal -> jawab ke neeche "Taaza jaankari ke liye internet search chahiye tha..." note.
+3. "abhi kitne baje hain", "aaj kya din hai" -> phone ki ghadi wala exact time.
+4. "tum kya kya kar sakte ho", "kya tum termux chala sakte ho", "pdf bana do" -> fixed jawab (koi jhootha wada nahi).
+5. "regex match kaise karte hain" / "python me list sort kaise kare" -> search na chale (seedha jawab).
+6. "india ka pm kaun hai", "bitcoin price" -> search chale, live data sahi.
+7. Pichli list (0.5.2): image search se 3+ image, "Image ke saath batao", app switch karke wapas, stall-/crash- file ho to bhejo.
