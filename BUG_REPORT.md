@@ -534,3 +534,26 @@ Wajah aur fix:
 
 Test: unit + live 97 tests, fail 0, skip 0. Live: Qwen/Llama/SmolLM/Gemma/Phi/DeepSeek/TinyLlama/Termux/NewPipe ke link HTTP 200.
 Baaki: phone par asli chat test (adb band tha), badi file download phone par verify.
+
+## Round 11 (13 Dec) - images, CPU, UI thread, background (0.5.1 + 0.5.2, versionCode 19)
+
+User chat: net search ki image kabhi 1 dikhti, 2 kabhi nahi, kabhi sirf orange box; CPU cores check (slow cores par na chale); UI thread par bhaari kaam nahi (app crash), sab load background me; background service. Chat: "3D open world game dhundo" -> jawab, phir "Image ke saat batao" -> khaali reply.
+
+Fix (0.5.1, pichle AI ne likha, 0.5.2 me audit ke baad pakka):
+- R11-1 Orange box = fail hui image par letterColor('?'). Ab fail image grid se hat jaati hai, agli image aati hai; sab fail ho to ek line likhi aati hai.
+- R11-2 Image fail ki wajah: 6 MB cap par file kat jaati thi, site ko Referer chahiye tha, SVG decode nahi hoti. Ab 12 MB cap, Referer, ek retry, SVG skip, 4xx par dobara koshish nahi, decode size bound (bahut badi image canvas crash na kare), ek saath max 3 image load, memory kam ho to cache saaf.
+- R11-3 "Image ke saath batao": app pichle jawab ke sources ke naam se khud images dhoondhta hai (ImageRules, tools.imagesFor), model par nirbhar nahi, jawab khaali nahi aata.
+- R11-4 AiService (foreground service + wakelock): model load, jawab, import, download ke dauran app background me jaye to Android process nahi maarta aur slow (background) cores par nahi dhakelta.
+- R11-5 UI thread: chats.json ab background me padhi jaati hai (pehla frame nahi rukta); saves ek single writer se (do saath save se file kharab hone ka khatra khatam); unload model UI thread par nahi; jawab ka redraw har token ki jagah 80 ms me ek baar; gpuOnly() IO thread par.
+- R11-6 Crash report: pichli baar app kyu band hua (crash/ANR/low memory + RAM) Downloads/DeshboardAI/crash-*.txt me.
+- R11-7 (0.5.2, naya) StallWatch: main thread 3 s se zyada atka to uska exact stack stall file me, agli baar report me ("UI atka tha"). Isse pata chalega UI par ab bhi kya bhaari kaam hai.
+
+CPU measurement (Termux, Gemma 4 E2B, 6 slow 2.0 GHz + 2 fast 2.6 GHz cores):
+- free, 4 threads: prefill 72 / decode 7.4 tok/s
+- sirf fast cores (6-7), 2 threads: 79 / 9.3
+- sirf slow cores (0-5), 4 threads: 33 / 5.5 (aadhi speed)
+- sirf slow cores, 6 threads: 44 / 6.2
+Natija: slow cores par chale to prompt padhna ~2x slow. Thread count 4 theek (pichla bench: 2/4/6/8 me fark kam). App Kotlin se core pin nahi kar sakta; foreground service se Android ise background (slow-only) group me nahi daalta.
+
+Test: 101 unit tests, fail 0, skip 5 (network wale). Build 0.5.2 OK.
+Baaki (phone par): 0.5.2 install; image search se 3+ image; "Image ke saath batao"; model load ke baad app switch karke wapas; agar app atke to Downloads/DeshboardAI me stall-/crash- file bhejo.

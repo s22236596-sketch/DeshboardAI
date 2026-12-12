@@ -32,6 +32,9 @@ object Llm {
 
     private var engine: Engine? = null
 
+    /** Measured on a 2 fast + 6 slow core phone (Gemma 4 E2B): 4 threads read the prompt faster than the default, reply speed about the same. */
+    private val cpuThreads = minOf(4, Runtime.getRuntime().availableProcessors())
+
     /** Only one of load / unload / generate touches the native engine at a time (prevents crash on unload while replying). */
     private val gate = Mutex()
 
@@ -47,7 +50,7 @@ object Llm {
 
     suspend fun load(ctx: Context, module: ModuleInfo, file: File) {
         if (!file.exists()) throw IllegalStateException("Model file nahi mili: ${file.name}")
-        val gpu = gpuOnly(file)
+        val gpu = withContext(Dispatchers.IO) { gpuOnly(file) }
         loadingId = module.id
         try {
             gate.withLock {
@@ -56,7 +59,7 @@ object Llm {
                 fun start(tokens: Int?) = Engine(
                     EngineConfig(
                         modelPath = file.absolutePath,
-                        backend = if (gpu) Backend.GPU() else Backend.CPU(),
+                        backend = if (gpu) Backend.GPU() else Backend.CPU(threadCount = cpuThreads),
                         maxNumTokens = tokens,
                         cacheDir = ctx.cacheDir.absolutePath
                     )
@@ -82,7 +85,8 @@ object Llm {
     }
 
     suspend fun unload() {
-        gate.withLock { closeEngine() }
+        // Closing a multi-GB model takes time: never on the UI thread.
+        gate.withLock { withContext(Dispatchers.Default) { closeEngine() } }
     }
 
     private fun closeEngine() {

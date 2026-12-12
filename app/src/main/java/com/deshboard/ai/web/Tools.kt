@@ -296,13 +296,31 @@ class WebTools(
         val q = a.str("query")
         if (q.isBlank()) throw ToolError("Image search ke liye query chahiye.")
         val r = step("images", "Images: ${q.take(50)}") { tavily().search(q, maxResults = 3, images = true, answer = false) }
-        val added = evidence.addImages(r.images.map { WebImage(it.url, it.desc) })
+        val added = evidence.addImages(r.images.filterNot { ImageRules.isSvg(it.url) }.map { WebImage(it.url, it.desc) })
         onChange()
         if (r.images.isEmpty()) return "Koi image nahi mili."
         return buildString {
             append(added).append(" images user ko chat me dikha di gayi hain. URL mat likho; bas 1-2 line me batao ki kya dikh raha hai.\n")
             r.images.take(4).forEachIndexed { i, im -> if (im.desc.isNotBlank()) append("Image ").append(i + 1).append(": ").append(im.desc.take(120)).append('\n') }
         }
+    }
+
+    /** Pictures for each of [items] (name to page), for "image ke saath batao" without asking the model. */
+    fun imagesFor(items: List<Pair<String, String>>): String {
+        var error = ""
+        val found = items.map { (name, _) ->
+            name to try {
+                step("images", "Images: ${name.take(50)}") { tavily().search(name, maxResults = 3, images = true, answer = false) }
+                    .images.filterNot { ImageRules.isSvg(it.url) }.take(4).map { WebImage(it.url, name) }
+            } catch (e: ToolError) {
+                error = e.message.orEmpty()
+                emptyList<WebImage>()
+            }
+        }
+        evidence.addImages(ImageRules.interleave(found.map { it.second }))
+        onChange()
+        val got = found.filter { it.second.isNotEmpty() }.map { it.first }
+        return if (got.isEmpty()) "Images nahi mil payi. $error".trim() else "Ye rahi images:\n" + got.joinToString("\n") { "- $it" }
     }
 
     private fun looksLikeUrl(t: String): Boolean = t.contains("://") || t.startsWith("www.", ignoreCase = true)

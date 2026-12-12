@@ -47,6 +47,15 @@ class Store(private val ctx: Context) {
     private val modulesFile = File(ctx.filesDir, "modules.json")
     private val chatsFile = File(ctx.filesDir, "chats.json")
 
+    private companion object {
+        /** One writer, in order: two saves at once could damage the file and lose all chats. */
+        val writer: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val fileLock = Any()
+    }
+
+    fun saveChatsAsync(list: List<Chat>) = writer.execute { try { saveChats(list) } catch (_: Exception) { } }
+    fun saveModulesAsync(list: List<ModuleInfo>) = writer.execute { try { saveModules(list) } catch (_: Exception) { } }
+
     fun str(key: String, def: String): String = prefs.getString(key, def) ?: def
     fun bool(key: String, def: Boolean): Boolean = prefs.getBoolean(key, def)
     fun putStr(key: String, v: String) = prefs.edit().putString(key, v).apply()
@@ -55,7 +64,7 @@ class Store(private val ctx: Context) {
     fun tavilyKey(): String = secrets.getString("tavily", "") ?: ""
     fun putTavilyKey(v: String) = secrets.edit().putString("tavily", v.trim()).apply()
 
-    private fun writeAtomic(file: File, text: String) {
+    private fun writeAtomic(file: File, text: String) = synchronized(fileLock) {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(text)
         if (!tmp.renameTo(file)) {
@@ -109,6 +118,8 @@ class Store(private val ctx: Context) {
             }
         }
     } catch (_: Exception) {
+        // Keep the unreadable file, or the next save would replace the history for good.
+        try { chatsFile.copyTo(File(chatsFile.path + ".bak"), overwrite = true) } catch (_: Exception) { }
         emptyList()
     }
 

@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,11 +97,16 @@ import com.deshboard.ai.web.DownloadItem
 import com.deshboard.ai.web.Downloader
 import com.deshboard.ai.web.Evidence
 import com.deshboard.ai.web.Http
+import com.deshboard.ai.web.ImageRules
 import com.deshboard.ai.web.Source
 import com.deshboard.ai.web.Step
 import com.deshboard.ai.web.Urls
 import com.deshboard.ai.web.WebImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -122,36 +128,59 @@ internal val LocalWebActions = staticCompositionLocalOf { WebActions({}, { _, _ 
 // Image loading (no extra library: guarded HTTP + down-sampled decode + small LRU cache).
 
 internal object Pics {
-    private val cache = object : LruCache<String, ImageBitmap>(40 * 1024 * 1024) {
+    private val cache = object : LruCache<String, ImageBitmap>(minOf(32L shl 20, Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
     }
-    private val failed = HashSet<String>()
+    /** Links that can never work (404, blocked, not a picture). A slow network is not remembered. */
+    private val dead = HashSet<String>()
     private val http = Http()
+    /** A few at a time: the model already uses most of the RAM. */
+    private val slots = Semaphore(3)
 
     fun peek(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
 
-    fun hasFailed(url: String): Boolean = synchronized(failed) { url in failed }
+    fun hasFailed(url: String): Boolean = synchronized(dead) { url in dead }
+
+    fun clear() = synchronized(cache) { cache.evictAll() }
+
+    private fun giveUp(url: String): ImageBitmap? {
+        synchronized(dead) { dead.add(url) }
+        return null
+    }
 
     suspend fun load(url: String, maxPx: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         peek(url)?.let { return@withContext it }
         if (hasFailed(url)) return@withContext null
-        try {
-            val r = http.get(url, maxBytes = 6_000_000, timeoutMs = 12_000, accept = "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8")
-            if (!r.ok || r.bytes.isEmpty()) error("http ${r.code}")
-            val bytes = r.bytes
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= maxPx && bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: error("decode")
-            val ib = bmp.asImageBitmap()
-            synchronized(cache) { cache.put(url, ib) }
-            ib
-        } catch (_: Throwable) {
-            synchronized(failed) { failed.add(url) }
-            null
+        slots.withPermit { fetch(url, maxPx) }
+    }
+
+    private suspend fun fetch(url: String, maxPx: Int): ImageBitmap? {
+        // Many sites refuse a picture request that does not come from their own page.
+        val origin = Regex("^https?://[^/]+", RegexOption.IGNORE_CASE).find(url)?.value?.plus("/")
+        for (attempt in 0..1) {
+            try {
+                val r = http.get(url, maxBytes = 12_000_000, timeoutMs = 12_000, accept = "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8", referer = origin)
+                if (r.code in 400..499 && r.code != 408 && r.code != 429) return giveUp(url)
+                if (!r.ok) error("http ${r.code}")
+                if (r.bytes.isEmpty() || r.truncated || r.mime.startsWith("text/") || "svg" in r.mime) return giveUp(url)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(r.bytes, 0, r.bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return giveUp(url)
+                val opts = BitmapFactory.Options().apply { inSampleSize = ImageRules.sampleFor(bounds.outWidth, bounds.outHeight, maxPx) }
+                val bmp = BitmapFactory.decodeByteArray(r.bytes, 0, r.bytes.size, opts) ?: return giveUp(url)
+                val ib = bmp.asImageBitmap()
+                synchronized(cache) { cache.put(url, ib) }
+                return ib
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: OutOfMemoryError) {
+                clear()
+                return null
+            } catch (_: Throwable) {
+                if (attempt == 0) delay(600)
+            }
         }
+        return null
     }
 }
 
@@ -169,7 +198,8 @@ internal fun RemoteImage(
     modifier: Modifier = Modifier,
     scale: ContentScale = ContentScale.Crop,
     maxPx: Int = 640,
-    fallbackLetter: String? = null
+    fallbackLetter: String? = null,
+    onFail: () -> Unit = {}
 ) {
     var bmp by remember(url) { mutableStateOf(Pics.peek(url)) }
     var failed by remember(url) { mutableStateOf(Pics.hasFailed(url)) }
@@ -178,11 +208,12 @@ internal fun RemoteImage(
             val b = Pics.load(url, maxPx)
             if (b != null) bmp = b else failed = true
         }
+        if (failed) onFail()
     }
-    Crossfade(targetState = if (bmp != null) 1 else if (failed) 2 else 0, animationSpec = tween(260), modifier = modifier, label = "remote-image") { s ->
-        when (s) {
-            1 -> Image(bitmap = bmp!!, contentDescription = null, contentScale = scale, modifier = Modifier.fillMaxSize())
-            2 -> Box(Modifier.fillMaxSize().background(letterColor(fallbackLetter ?: "?")), contentAlignment = Alignment.Center) {
+    Crossfade(targetState = bmp to failed, animationSpec = tween(260), modifier = modifier, label = "remote-image") { (picture, broken) ->
+        when {
+            picture != null -> Image(bitmap = picture, contentDescription = null, contentScale = scale, modifier = Modifier.fillMaxSize())
+            broken -> Box(Modifier.fillMaxSize().background(if (fallbackLetter == null) Dsh.altBg else letterColor(fallbackLetter)), contentAlignment = Alignment.Center) {
                 if (fallbackLetter != null) {
                     Text(fallbackLetter.take(1).uppercase(Locale.ROOT), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 } else {
@@ -335,12 +366,19 @@ internal fun SourcesPill(sources: List<Source>) {
 @Composable
 internal fun ImageGallery(images: List<WebImage>) {
     if (images.isEmpty()) return
-    var viewer by remember { mutableStateOf<Int?>(null) }
+    var viewer by remember { mutableStateOf<Pair<List<WebImage>, Int>?>(null) }
+    val bad = remember { mutableStateListOf<String>() }
+    val shown = images.filter { it.url !in bad && !Pics.hasFailed(it.url) }
+    if (shown.isEmpty()) {
+        Text("Images load nahi ho payi (site ne block kiya ya link band hai).", color = Dsh.hint, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        return
+    }
     val shape = RoundedCornerShape(14.dp)
     @Composable
     fun cell(i: Int, mod: Modifier, extra: Int = 0) {
-        Box(mod.clip(shape).clickable { viewer = i }) {
-            RemoteImage(images[i].url, Modifier.fillMaxSize(), maxPx = 640)
+        val url = shown[i].url
+        Box(mod.clip(shape).clickable { viewer = shown to i }) {
+            RemoteImage(url, Modifier.fillMaxSize(), maxPx = 640, onFail = { if (url !in bad) bad.add(url) })
             if (extra > 0) {
                 Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                     Text("+$extra", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -350,8 +388,8 @@ internal fun ImageGallery(images: List<WebImage>) {
     }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         when {
-            images.size == 1 -> cell(0, Modifier.widthIn(max = 300.dp).fillMaxWidth().height(170.dp))
-            images.size == 2 -> Row(Modifier.fillMaxWidth().height(125.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            shown.size == 1 -> cell(0, Modifier.widthIn(max = 300.dp).fillMaxWidth().height(170.dp))
+            shown.size == 2 -> Row(Modifier.fillMaxWidth().height(125.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 cell(0, Modifier.weight(1f).fillMaxHeight())
                 cell(1, Modifier.weight(1f).fillMaxHeight())
             }
@@ -359,16 +397,16 @@ internal fun ImageGallery(images: List<WebImage>) {
                 cell(0, Modifier.weight(1.25f).fillMaxHeight())
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     cell(1, Modifier.weight(1f).fillMaxWidth())
-                    cell(2, Modifier.weight(1f).fillMaxWidth(), extra = images.size - 3)
+                    cell(2, Modifier.weight(1f).fillMaxWidth(), extra = shown.size - 3)
                 }
             }
         }
-        val first = images.first()
-        if (first.desc.isNotBlank() && images.size == 1) {
+        val first = shown.first()
+        if (first.desc.isNotBlank() && shown.size == 1) {
             Text(first.desc, color = Dsh.hint, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
         }
     }
-    viewer?.let { ImageViewer(images, it) { viewer = null } }
+    viewer?.let { (list, at) -> ImageViewer(list, at) { viewer = null } }
 }
 
 @Composable

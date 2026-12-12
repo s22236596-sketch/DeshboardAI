@@ -220,8 +220,12 @@ class Http(private val allowPrivate: Boolean = false, private val upgradeHttp: B
         return Resp(c.url.toString(), c.responseCode, c.contentType ?: "", c.contentLengthLong, bytes, truncated, c.getHeaderField("Content-Disposition"))
     }
 
-    fun get(url: String, maxBytes: Int = 2_500_000, timeoutMs: Int = 15_000, accept: String = Net.HTML_ACCEPT): Resp = net {
-        val c = connect(url, "GET", mapOf("Accept" to accept, "Accept-Language" to "en-IN,en;q=0.9,hi;q=0.8"), null, timeoutMs)
+    fun get(url: String, maxBytes: Int = 2_500_000, timeoutMs: Int = 15_000, accept: String = Net.HTML_ACCEPT, referer: String? = null): Resp = net {
+        val headers = HashMap<String, String>()
+        headers["Accept"] = accept
+        headers["Accept-Language"] = "en-IN,en;q=0.9,hi;q=0.8"
+        if (referer != null) headers["Referer"] = referer
+        val c = connect(url, "GET", headers, null, timeoutMs)
         try { toResp(c, maxBytes) } finally { c.disconnect() }
     }
 

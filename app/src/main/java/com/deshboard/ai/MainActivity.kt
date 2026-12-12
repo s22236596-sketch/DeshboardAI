@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.widget.Toast
@@ -136,6 +137,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.outlined.Language
 import com.deshboard.ai.web.Cite
+import com.deshboard.ai.web.ImageRules
 import com.deshboard.ai.web.DownloadItem
 import com.deshboard.ai.web.Downloader
 import com.deshboard.ai.web.MakeFile
@@ -343,9 +345,8 @@ private fun DeshboardApp() {
     val modules: SnapshotStateList<ModuleInfo> = remember {
         mutableStateListOf<ModuleInfo>().also { it.addAll(store.loadModules()) }
     }
-    val chats: SnapshotStateList<Chat> = remember {
-        mutableStateListOf<Chat>().also { list -> list.addAll(store.loadChats().sortedByDescending { it.updated }) }
-    }
+    val chats: SnapshotStateList<Chat> = remember { mutableStateListOf() }
+    var chatsLoaded by remember { mutableStateOf(false) }
     val savedPrompts: SnapshotStateList<String> = remember {
         mutableStateListOf<String>().also { it.addAll(store.loadPrompts()) }
     }
@@ -385,8 +386,7 @@ private fun DeshboardApp() {
             ?: modules.firstOrNull()
 
     fun persistModules() {
-        val snapshot = modules.toList()
-        scope.launch(Dispatchers.IO) { store.saveModules(snapshot) }
+        store.saveModulesAsync(modules.toList())
     }
     fun persistChat() {
         if (messages.isEmpty()) return
@@ -397,8 +397,15 @@ private fun DeshboardApp() {
         val index = chats.indexOfFirst { it.id == currentChatId }
         if (index >= 0) chats.removeAt(index)
         chats.add(0, chat)
-        val snapshot = chats.toList()
-        scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
+        // Until the old chats are read, writing would replace them with only this one.
+        if (chatsLoaded) store.saveChatsAsync(chats.toList())
+    }
+    // Reading and parsing a long history must not block the first frame.
+    LaunchedEffect(Unit) {
+        val old = withContext(Dispatchers.IO) { store.loadChats().sortedByDescending { it.updated } }
+        chats.addAll(old.filter { o -> chats.none { it.id == o.id } })
+        chatsLoaded = true
+        if (messages.isNotEmpty()) persistChat()
     }
     /** Leaving a chat while its reply is still being written: keep the question answered (partial text or a note) instead of losing it. */
     fun settleOnLeave() {
@@ -445,8 +452,7 @@ private fun DeshboardApp() {
     }
     fun deleteChat(id: String) {
         chats.removeAll { it.id == id }
-        val snapshot = chats.toList()
-        scope.launch(Dispatchers.IO) { store.saveChats(snapshot) }
+        store.saveChatsAsync(chats.toList())
         if (id == currentChatId) {
             stopGeneration()
             editingId = null
@@ -498,6 +504,7 @@ private fun DeshboardApp() {
         }
         if (generating) stopGeneration()
         scope.launch {
+            AiService.begin(appCtx)
             try {
                 Llm.load(appCtx, m, File(store.modulesDir, m.fileName))
                 toast("${m.name} load ho gaya")
@@ -507,6 +514,8 @@ private fun DeshboardApp() {
                     (t.message ?: t.javaClass.simpleName) +
                         "\n\nDhyan rakho: sirf .litertlm model chalte hain aur RAM kaafi honi chahiye."
                 )
+            } finally {
+                AiService.end()
             }
         }
     }
@@ -556,6 +565,10 @@ private fun DeshboardApp() {
         val topic = pending ?: Hub.topic(norm, earlier)
         val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null &&
             (pending != null || Gate.wantsTools(prompt, prompt.startsWith("File \"")))
+        // "Image ke saath batao": the app finds pictures of what the last reply listed, so the answer is never empty.
+        val imageNames = if (resumeId == null && webOn && key.isNotBlank() && ImageRules.isFollowUp(norm)) {
+            history.lastOrNull { !it.fromUser }?.let { ImageRules.namesFrom(it.text, Evidence.parse(it.extra).sources) }.orEmpty()
+        } else emptyList()
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
@@ -566,7 +579,7 @@ private fun DeshboardApp() {
         } else null ?: app?.takeIf { it != "termux" && key.isNotBlank() }?.let { "$it apk" }
         // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
-        val trackEv = useTools || directUrl != null || lookUp != null
+        val trackEv = useTools || directUrl != null || lookUp != null || imageNames.isNotEmpty()
         val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(pending ?: prompt), earlier = earlier + (pending ?: norm)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
         val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
         val system = systemPrompt(hinglish, userName) + (if (useTools) webPrompt() else "") +
@@ -590,6 +603,16 @@ private fun DeshboardApp() {
             // On Continue the new text is joined onto the old one cleanly (no glued words, no "Sorry..." replies).
             fun combined(): String = if (base.isNotBlank()) Join.merge(base, acc.toString()) else acc.toString()
             fun shown(): String = ToolLeak.strip(if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined())
+            // Redrawing and re-parsing the whole reply for every token kept the UI thread busy.
+            var drawnAt = 0L
+            fun draw() {
+                val t = SystemClock.uptimeMillis()
+                if (stream && t - drawnAt >= 80) {
+                    drawnAt = t
+                    setReply(replyId, shown())
+                }
+            }
+            AiService.begin(appCtx)
             try {
                 if (gemma != null) {
                     reveal(replyId, withContext(Dispatchers.IO) { Models.reply(appCtx, gemma, webOn && Gate.allowDownload(prompt)) })
@@ -597,6 +620,11 @@ private fun DeshboardApp() {
                 }
                 if (saveNow != null) {
                     setReply(replyId, withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, saveNow) })
+                    return@launch
+                }
+                if (imageNames.isNotEmpty() && tools != null) {
+                    statusText = "Images dhoondh raha hoon…"
+                    reveal(replyId, withContext(Dispatchers.IO) { tools.imagesFor(imageNames) })
                     return@launch
                 }
                 if (handled) {
@@ -636,7 +664,7 @@ private fun DeshboardApp() {
                 val toolList = if (directUrl != null) emptyList<com.google.ai.edge.litertlm.ToolProvider>() else (tools?.providers() ?: emptyList())
                 Llm.generate(pairs, effectivePrompt, system, toolList) { piece ->
                     acc.append(piece)
-                    if (stream) setReply(replyId, shown())
+                    draw()
                 }
                 val leak = ToolLeak.parse(acc.toString())
                 val linkAsk = Gate.wantsLink(pending ?: norm, topic)
@@ -653,7 +681,7 @@ private fun DeshboardApp() {
                     acc.setLength(0)
                     Llm.generate(pairs, prompt + "\n\n(Sawal: " + topic.take(300) + ". Internet search ho chuka hai. Sirf in results se poora jawab do, koi sawal mat poochho, koi tool call mat karo:\n" + found.take(3000) + ")", system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
                         acc.append(piece)
-                        if (stream) setReply(replyId, shown())
+                        draw()
                     }
                 }
                 var answer = shown()
@@ -666,7 +694,10 @@ private fun DeshboardApp() {
                 // Links the model left out are added, so a link request never ends without one.
                 if (tools != null && tools.missingLinks(answer)) answer = (if (answer == Polish.NOTHING) "" else answer + "\n\n") + tools.linkBlock()
                 if (make) MakeFile.extract(answer, prompt)?.let { b -> answer += "\n\n" + withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, b) } }
-                setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
+                setReply(replyId, answer.ifBlank {
+                    if (Evidence.parse(ev.toJson()).images.isNotEmpty()) "Ye rahi images:"
+                    else "Jawab khaali aaya. Dubara banao dabao ya sawal thoda saaf likho."
+                })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {
                 setReply(replyId, if (combined().isBlank()) STOPPED_NOTE else shown())
@@ -680,6 +711,7 @@ private fun DeshboardApp() {
                     setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
                 }
             } finally {
+                AiService.end()
                 if (trackEv) {
                     ev.finishAll()
                     setExtra(replyId, ev.toJson())
@@ -789,6 +821,7 @@ private fun DeshboardApp() {
         if (cur != null && cur.error.isEmpty()) return
         dlStates[item.url] = DlState()
         scope.launch {
+            AiService.begin(appCtx)
             try {
                 val saved = withContext(Dispatchers.IO) {
                     Downloader.save(appCtx, item.url) { done, total -> dlStates[item.url] = DlState(done, total) }
@@ -802,6 +835,8 @@ private fun DeshboardApp() {
                 dlStates.remove(item.url)
             } catch (t: Throwable) {
                 dlStates[item.url] = DlState(error = (t as? ToolError)?.message ?: t.message ?: "Download fail hua")
+            } finally {
+                AiService.end()
             }
         }
     }
@@ -809,6 +844,7 @@ private fun DeshboardApp() {
     fun importModule(uri: Uri) {
         importJob = scope.launch {
             var target: File? = null
+            AiService.begin(appCtx)
             try {
                 val (name, size) = withContext(Dispatchers.IO) {
                     var n = uri.lastPathSegment?.substringAfterLast('/') ?: "model.litertlm"
@@ -878,6 +914,7 @@ private fun DeshboardApp() {
                 dialog = Dlg.Info("Import fail hua", t.message ?: t.javaClass.simpleName)
             } finally {
                 importProgress = null
+                AiService.end()
             }
         }
     }
@@ -1153,7 +1190,7 @@ private fun DeshboardApp() {
                             chats.clear()
                             messages.clear()
                             currentChatId = newId()
-                            scope.launch(Dispatchers.IO) { store.saveChats(emptyList()) }
+                            store.saveChatsAsync(emptyList())
                             dialog = null
                             toast("Chat history clear ho gayi")
                         }) { Text("Clear", color = Dsh.deleteText) }
