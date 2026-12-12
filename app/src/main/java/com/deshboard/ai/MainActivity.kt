@@ -138,6 +138,7 @@ import androidx.compose.material.icons.outlined.Language
 import com.deshboard.ai.web.Cite
 import com.deshboard.ai.web.DownloadItem
 import com.deshboard.ai.web.Downloader
+import com.deshboard.ai.web.MakeFile
 import com.deshboard.ai.web.Evidence
 import com.deshboard.ai.web.Gate
 import com.deshboard.ai.web.Join
@@ -524,7 +525,10 @@ private fun DeshboardApp() {
         val pairs = history.map { it.fromUser to historyText(it) }
         val key = tavilyKey
         // Tools only for a fresh question (not Continue), with a key, and never for greetings / attached files.
-        val useTools = webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
+        val prevBlock = history.lastOrNull { !it.fromUser }?.text?.let { MakeFile.extract(it) }
+        val make = resumeId == null && MakeFile.wants(prompt, prevBlock != null)
+        val saveNow = if (make && MakeFile.refersBack(prompt)) prevBlock else null
+        val useTools = !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
@@ -537,7 +541,7 @@ private fun DeshboardApp() {
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
         val trackEv = useTools || directUrl != null || lookUp != null
         val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
-        val webMissing = !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
+        val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
         val system = systemPrompt(hinglish) + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
                 "If the user wants live or online information, say clearly that you cannot browse right now and tell them to turn on " +
@@ -549,6 +553,10 @@ private fun DeshboardApp() {
             fun combined(): String = if (base.isNotBlank()) Join.merge(base, acc.toString()) else acc.toString()
             fun shown(): String = if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined()
             try {
+                if (saveNow != null) {
+                    setReply(replyId, withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, saveNow) })
+                    return@launch
+                }
                 if (appOnly && tools != null) {
                     statusText = "File download ho rahi hai…"
                     setReply(replyId, withContext(Dispatchers.IO) { if (directUrl != null) tools.downloadReply(directUrl) else tools.lookUpReply(lookUp!!) })
@@ -560,7 +568,7 @@ private fun DeshboardApp() {
                 }
                 statusText = ""
                 touchModule(module.id)
-                var effectivePrompt = prompt
+                var effectivePrompt = if (make) prompt + MakeFile.HINT else prompt
                 if (directUrl != null && tools != null) {
                     statusText = "File download ho rahi hai…"
                     val res = withContext(Dispatchers.IO) { tools.downloadNow(directUrl) }
@@ -593,6 +601,7 @@ private fun DeshboardApp() {
                     if (answer.contains("(link confirm nahi hua)") && ev.sourceCount() > 0) answer += "\n\n(Asli links neeche Sources me hain.)"
                 }
                 if (useTools) answer = Polish.reply(answer)
+                if (make) MakeFile.extract(answer, prompt)?.let { b -> answer += "\n\n" + withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, b) } }
                 setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {

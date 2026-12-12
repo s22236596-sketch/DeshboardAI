@@ -120,4 +120,27 @@ object Downloader {
             DownloadItem(name, clean, ext, written, Urls.host(clean), shown)
         }
     }
+
+    /** Saves model-written text as a real file and returns the line to show in the chat. */
+    fun saveReply(ctx: Context, request: String, block: MakeFile.Block): String = try {
+        var name = safeName(MakeFile.name(request, block.lang))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mimeFor(name, ""))
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw ToolError("file nahi ban payi")
+            (resolver.openOutputStream(uri) ?: throw ToolError("file khul nahi payi")).use { it.write(block.body.toByteArray()) }
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) name = it.getString(0) }
+            name = "Downloads/$SUBDIR/$name"
+        } else {
+            val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), SUBDIR).also { it.mkdirs() }
+            name = File(dir, name).also { it.writeText(block.body) }.absolutePath
+        }
+        "📄 File save ho gayi: $name" + if (block.complete) "" else "\n(Jawab beech me ruka tha, file adhuri ho sakti hai.)"
+    } catch (t: Throwable) {
+        "File save nahi ho payi: ${t.message}"
+    }
 }
