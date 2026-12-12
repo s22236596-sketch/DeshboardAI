@@ -239,3 +239,58 @@ Unit tests pass (`gradle :app:testDebugUnitTest`). New tests: PickTest, FreshTes
 
 ## Still to test on the phone
 - download_file real MediaStore save, SAF import, rotate/Home/app-swipe lifecycle, Hindi input, Tavily 429 / out-of-credit message.
+
+
+---
+
+# Round 4 (2026-12-12 ~15:25-15:42 IST) - v0.4.1 web search torture test (ADHURA, user ne rukwaya)
+
+Scripts: `tt/torture.py` (run 1) -> `tt/r4_run1.jsonl`, `tt/r4_run1.log`, `tt/r4_*.png`; `tt/torture2.py` (run 2, theek ki hui script) abhi poora nahi chala.
+Run 1 ke kai tests script ki galti se invalid hain (neeche "Dobara karna hai").
+
+## Setup
+- 0.4.1 install: `adb install -r` FAIL (`INSTALL_FAILED_VERIFICATION_FAILURE`). User ne manually Update kiya (15:24). Agli baar bhi manual update hi.
+- Source: private repo github.com/s22236596-sketch/DeshboardAI (release v0.4.1 me zip). GitHub par build nahi.
+
+## PASS
+- Offline (app ka network band): search step ERR, reply me saaf "internet connection nahi hai". (R2-7 offline hissa fix)
+- "abhi kitne baje hain": sahi time/date (15:38, 12 Dec 2026), bina web search.
+
+## Bugs mile
+### R4-1 - Model nakli URL banata hai [CONFIRMED] - HIGH
+"Delhi me aaj sone ka bhav": reply me `goodreturns.in/gold-price-in-delhi-today` aur `timesofindia.indiatimes.com/gold-price-today-in-delhi-12-dec-2026` diye; dono sources list me nahi hain (asli: `hindi.goodreturns.in/gold-rates/delhi.html`, `timesofindia.indiatimes.com/business/gold-rates-today/gold-price-in-delhi`).
+- Wajah (code padhkar): `web/Tools.kt` `webSearch()` model ko sirf host deta hai (`Urls.host(h.url)`), poora URL nahi. Isliye link maangne/dene par model andaaze se banata hai.
+- Fix idea: result me poora `h.url` do; reply ke jo URL evidence/user message me nahi hain unhe hatao (`Cite.clean` jaisa filter).
+
+### R4-2 - Bitcoin price abhi bhi alag-alag / purana [CONFIRMED] - HIGH (R2-4 ka fix kaafi nahi)
+Ek hi reply me $46,755.92, $47,446.79, $50,267.60; kisi ke saath date nahi.
+- Fix idea (test karna baaki): price query par Tavily `topic=finance` ya koi seedha price source; bina date wale numbers ko "aaj ka" mat bolo.
+
+### R4-3 - Citation galat source par [CONFIRMED] - MEDIUM (R2-5 abhi bhi)
+Bitcoin reply: Investing.com wali price par [1] laga, jabki sources me [1]=bitget, [3]=investing.com.
+
+### R4-4 - Cricket score search me football pages [CONFIRMED] - HIGH
+"India cricket team ka latest match score" -> 5 sources me xscores/footlive ke football match aur ek aage ki date wala cricket page. Reply: score nahi mila.
+- Shak: `Fresh.plan` "score" -> `general` + `day`. Fix idea: score query par `news` + `week`, query me team/sport rakho.
+
+### R4-5 - "Top news" sirf 1 source se [CONFIRMED] - MEDIUM
+Sirf `m.rediff.com/news` (listing page); teeno headlines usi se.
+
+### R4-6 - Follow-up message send nahi hua [UNVERIFIED] - ?
+News reply ke baad "aur detail" wala message: script ko Send button nahi mila (do baar). App bug hai ya script ki galti, pata nahi. Haath se ya torture2 se dobara check karo.
+
+## Dobara karna hai (run 1 me invalid ya chale hi nahi)
+Script jawab poora hone se pehle "done" maan leti thi aur app screen se hatne (user ne Claude khola) par taps fail hue.
+- [ ] news_more (follow-up), weather, cricket (score dobara), person (OpenAI CEO)
+- [ ] img, img_more, img_car, compare, shop
+- [ ] read (wikipedia), read_next ("aage padho"), links, multi (python.org)
+- [ ] dl_link (Termux) + card ka Download button, dl_wa, dl_vlc, dl_pdf, dl_png, dl_follow ("ab download karo")
+- [ ] **download_file ka asli save abhi tak kabhi verify nahi hua** (`/sdcard/Download/DeshboardAI` folder bana hi nahi)
+- [ ] fx, yt, fake (nakli product), dead link, 404 page, file:// url
+- [ ] joke/code (search nahi honi chahiye), noweb ("search mat karo"), typo, two (do sawal ek saath)
+- [ ] Pehle ke pending: Tavily 429/credit khatam, Hindi input, lifecycle, SAF import.
+
+## Dobara kaise chalayein
+- `cd ~/DeshboardAI; rm -f tt/STOP; python3 -u tt/torture2.py` (sab) ya `... torture2.py dl_pdf dl_png` (chune hue). Rokne ke liye `touch tt/STOP`.
+- Test ke dauraan phone mat chhuo, koi aur app mat kholo. ~45 min lagte hain.
+- `torture2.py` jawab ka pata `chats.json` se lagata hai; abhi tak ek bhi test poora karke verify nahi hui.
