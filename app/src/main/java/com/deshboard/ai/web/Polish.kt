@@ -20,7 +20,7 @@ object Polish {
         RegexOption.IGNORE_CASE
     )
     private val CANT_DOWNLOAD = Regex(
-        "(\\b(main|mai)\\b[^.!?\\n]*\\bdownload (nahi|nahin|nhi) kar (sakt|paa?t|paung)|\\bI (can(no|')t|am (not able|unable) to) (directly )?download)",
+        "(\\b(main|mai)\\b[^.!?\\n]*\\bdownload\\b[^.!?\\n]*\\b(nahi|nahin|nhi)\\b[^.!?\\n]{0,20}\\b(sakt|paa?t)|\\b(main|mai)\\b[^.!?\\n]*\\bdownload (nahi|nahin|nhi) kar (sakt|paa?t|paung)|\\bI (can(no|')t|am (not able|unable) to) (directly )?download)",
         RegexOption.IGNORE_CASE
     )
     private val CANT_WEB = Regex(

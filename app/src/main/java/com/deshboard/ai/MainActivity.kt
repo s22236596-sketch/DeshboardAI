@@ -139,6 +139,12 @@ import com.deshboard.ai.web.Cite
 import com.deshboard.ai.web.DownloadItem
 import com.deshboard.ai.web.Downloader
 import com.deshboard.ai.web.MakeFile
+import com.deshboard.ai.web.Models
+import androidx.compose.ui.text.style.TextDecoration
+import com.deshboard.ai.web.ToolLeak
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import com.deshboard.ai.web.Evidence
 import com.deshboard.ai.web.Gate
 import com.deshboard.ai.web.Join
@@ -252,7 +258,7 @@ private fun webPrompt(): String {
         "- Use calculate for any arithmetic and get_datetime for the exact time.\n" +
         "- Pass a URL exactly and alone, always starting with https:// , never with extra words.\n" +
         "- For pictures call search_images; they appear in the chat by themselves, so never paste image links.\n" +
-        "- If the user only wants links, or says not to download, write the links as plain URLs in the answer (name + URL); cards are only a bonus.\n" +
+        "- If the user only wants links, or says not to download, write each link as markdown [short name about this chat topic](URL); cards are only a bonus.\n" +
         "- If a tool Error says there is no internet / DNS failure, tell the user their phone has no internet connection right now.\n" +
         "- To offer downloads call find_downloads. Call download_file ONLY when the user clearly asks you to download. If the user says not to download, never call it.\n" +
         "- Never announce a tool call or ask the user to wait: nothing runs after your reply ends. Call the tool first, then answer.\n" +
@@ -528,7 +534,8 @@ private fun DeshboardApp() {
         val prevBlock = history.lastOrNull { !it.fromUser }?.text?.let { MakeFile.extract(it) }
         val make = resumeId == null && MakeFile.wants(prompt, prevBlock != null)
         val saveNow = if (make && MakeFile.refersBack(prompt)) prevBlock else null
-        val useTools = !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
+        val gemma = if (resumeId == null && !make) Models.pick(prompt, history.filter { it.fromUser && it.text != prompt }.takeLast(4).map { it.text }) else null
+        val useTools = gemma == null && !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
@@ -551,8 +558,12 @@ private fun DeshboardApp() {
             val acc = StringBuilder() // only the new text of this run
             // On Continue the new text is joined onto the old one cleanly (no glued words, no "Sorry..." replies).
             fun combined(): String = if (base.isNotBlank()) Join.merge(base, acc.toString()) else acc.toString()
-            fun shown(): String = if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined()
+            fun shown(): String = ToolLeak.strip(if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined())
             try {
+                if (gemma != null) {
+                    setReply(replyId, withContext(Dispatchers.IO) { Models.reply(appCtx, gemma, webOn && Gate.allowDownload(prompt)) })
+                    return@launch
+                }
                 if (saveNow != null) {
                     setReply(replyId, withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, saveNow) })
                     return@launch
@@ -584,9 +595,10 @@ private fun DeshboardApp() {
                     acc.append(piece)
                     if (stream) setReply(replyId, shown())
                 }
-                if (useTools && tools != null && !ev.ranTools() && Polish.webRefusal(acc.toString())) {
+                val leak = ToolLeak.parse(acc.toString())
+                if (useTools && tools != null && (leak != null || (!ev.ranTools() && Polish.webRefusal(acc.toString())))) {
                     statusText = "Internet par dhoondh raha hoon…"
-                    val found = withContext(Dispatchers.IO) { tools.runForTest("web_search", org.json.JSONObject().put("query", prompt)) }
+                    val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest(leak?.first ?: "web_search", org.json.JSONObject().put(leak?.second ?: "query", leak?.third ?: prompt)) }.getOrElse { "Error: " + it.message } }
                     statusText = ""
                     acc.setLength(0)
                     Llm.generate(pairs, prompt + "\n\n(App ne internet search kar diya hai. Sirf in results se jawab do, koi tool call mat karo:\n" + found.take(3000) + ")", system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
@@ -2513,6 +2525,19 @@ private fun parseMd(src: String): List<MdBlock> {
 }
 
 /** Inline markdown: **bold**, *italic* / _italic_, `code`. Unmatched markers are shown as plain text. */
+private val MD_LINK = Regex("""\[([^\]\n]{1,90})\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)""")
+private val BARE_URL = Regex("""https?://(?:[^\s()<>\[\]"*`]|\([^\s()]*\))+""")
+
+private fun AnnotatedString.Builder.link(url: String, label: String) =
+    withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = Dsh.accentText, textDecoration = TextDecoration.Underline)))) { append(label) }
+
+private fun linkName(u: String): String {
+    val x = android.net.Uri.parse(u)
+    val host = x.host?.removePrefix("www.") ?: u
+    val last = x.lastPathSegment?.take(40)
+    return if (last.isNullOrBlank()) host else "$host · $last"
+}
+
 private fun AnnotatedString.Builder.md(s: String, codeBg: Color) {
     var i = 0
     val plain = StringBuilder()
@@ -2551,6 +2576,21 @@ private fun AnnotatedString.Builder.md(s: String, codeBg: Color) {
                 i = e + 1
                 continue
             }
+        }
+        val named = if (c == '[') MD_LINK.matchAt(s, i) else null
+        if (named != null) {
+            flush()
+            link(named.groupValues[2], named.groupValues[1])
+            i = named.range.last + 1
+            continue
+        }
+        val bare = if (c == 'h') BARE_URL.matchAt(s, i) else null
+        if (bare != null) {
+            flush()
+            val u = bare.value.trimEnd('.', ',', ';', ':', '!', '?')
+            link(u, linkName(u))
+            i += u.length
+            continue
         }
         if (c == '[') {
             val e = s.indexOf(']', i + 1)
