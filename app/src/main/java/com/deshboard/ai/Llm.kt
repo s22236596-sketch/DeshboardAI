@@ -12,6 +12,7 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolProvider
+import com.deshboard.ai.web.Actions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -60,7 +61,9 @@ object Llm {
                         cacheDir = ctx.cacheDir.absolutePath
                     )
                 ).also { it.initialize() }
-                engine = try { start(6144) } catch (t: Exception) { start(null) }
+                // E4B is a much bigger file, so it gets a smaller window increase than E2B (RAM).
+                val want = if (file.length() > 3_000_000_000L) 5120 else 6144
+                engine = try { start(want) } catch (t: Exception) { start(null) }
               }
             }
             loadedId = module.id
@@ -120,26 +123,39 @@ object Llm {
         gate.withLock {
         val e = engine ?: throw IllegalStateException("Module load nahi hai")
         withContext(Dispatchers.Default) {
-            val initial = clean(history).map { (user, text) ->
-                if (user) Message.user(text) else Message.model(text)
-            }
-            val config = ConversationConfig(
-                systemInstruction = Contents.of(system),
-                initialMessages = initial,
-                tools = tools,
-                // Tool calls need exact URLs/queries, so be less "creative" when tools are on.
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = if (tools.isEmpty()) 0.8 else 0.3)
-            )
-            e.createConversation(config).use { conversation ->
-                try {
-                    conversation.sendMessageAsync(prompt).collect { message ->
-                        val piece = message.toString()
-                        withContext(Dispatchers.Main.immediate) { onToken(piece) }
-                    }
-                } catch (c: CancellationException) {
-                    try { conversation.cancelProcess() } catch (_: Throwable) { }
-                    throw c
+            var emitted = false
+            suspend fun attempt(past: List<Pair<Boolean, String>>) {
+                val initial = past.map { (user, text) ->
+                    if (user) Message.user(text) else Message.model(text)
                 }
+                val config = ConversationConfig(
+                    systemInstruction = Contents.of(system),
+                    initialMessages = initial,
+                    tools = tools,
+                    // Tool calls need exact URLs/queries, so be less "creative" when tools are on.
+                    samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = if (tools.isEmpty()) 0.8 else 0.3)
+                )
+                e.createConversation(config).use { conversation ->
+                    try {
+                        conversation.sendMessageAsync(prompt).collect { message ->
+                            val piece = message.toString()
+                            emitted = true
+                            withContext(Dispatchers.Main.immediate) { onToken(piece) }
+                        }
+                    } catch (c: CancellationException) {
+                        try { conversation.cancelProcess() } catch (_: Throwable) { }
+                        throw c
+                    }
+                }
+            }
+            try {
+                attempt(clean(history))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Exception) {
+                // The window was full before the answer began: try once more without the old turns instead of showing an error.
+                if (emitted || !Actions.isOverflow(t.message)) throw t
+                attempt(emptyList())
             }
         }
         }

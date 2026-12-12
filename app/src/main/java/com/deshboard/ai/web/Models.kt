@@ -53,7 +53,7 @@ object Models {
         } catch (t: Throwable) {
             "Download shuru nahi ho paya (${t.message}). Link par tap karke browser se lo."
         }
-        return "Download link:\n\n$links\n\n$note"
+        return (if (list.size == 1) "Ye lo ${list[0].name} ka official download link:" else "Ye lo download links:") + "\n\n$links\n\n$note"
     }
 }
 

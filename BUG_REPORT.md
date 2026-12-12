@@ -491,3 +491,28 @@ api.open-meteo.com, geocoding-api.open-meteo.com, api.coingecko.com, open.er-api
 - "is image ko download karo <link>" app khud karta hai.
 - "I cannot directly download" bhi pakda jata hai.
 - OPEN: chat se nayi file banakar save karne ka tool app me nahi hai.
+
+---
+
+# Round 9 - v0.4.9 (user ka 2B + 4B chat test, 2026-12-12 ~22:00 IST)
+
+Code audit + unit tests (88 pass, 0 fail, 3 live-net skipped). **Phone par app ke andar abhi test NAHI hua (adb offline).**
+
+User ke chat me dikhe bugs aur unka haal:
+| Bug | Haal |
+|---|---|
+| "Termux dwonlod ksro" par generic jawab + unofficial site | 0.4.8: typo fix + app khud Termux ka GitHub arm64 APK link/download deta hai (verify: phone par baaki) |
+| "3 no line file me save kar do / GitHub line pe le jao" par "nahi kar sakta" | 0.4.8: Actions.fromReply (save + browser open) (phone par baaki) |
+| "10 baje khana khana hai yaad rakhna" par koi jawab nahi | 0.4.8: Clock app alarm (22:00 test pass); phone par baaki |
+| "Status Code: 8 ... context window 4096" | 0.4.8: window 6144 + history trim. **0.4.9:** E4B (>3GB file) ke liye 5120 (RAM), overflow par ek baar bina purani history retry, phir bhi na chale to Hinglish me saaf message |
+| "Mera naam shahnawaz hai yaad rakhna" - model jhootha "yaad rakhunga" | **0.4.9:** app khud naam save karta hai (Profile naam), system prompt me naam jata hai, alarm nahi banta |
+| BTC/sona/share market, "weekend par rate nahi badalte" | BTC (CoinGecko) pehle se live. **0.4.9:** Sensex/Nifty/Bank Nifty/Nasdaq/"share market" Yahoo Finance chart API se live (keyless). Sona abhi bhi web search + page se (R6-4) |
+| Gemma/download link "AI ne nahi diya" jaisa lagta tha | **0.4.9:** app ke jawab ab "Ye lo X ka official download link:" se shuru hote hain aur line-by-line aate hain (streaming on ho to) |
+
+## Phone par test karna baaki (0.4.9)
+1. E2B aur E4B dono: lamba chat (15+ msg) -> koi "Status Code 8" nahi aana chahiye; E4B load hone par RAM crash to nahi (window 5120).
+2. "Mera naam Ali hai yaad rakhna" -> naam badla; "mera naam kya hai" -> Ali.
+3. "Sensex aur nifty kitna hai", "share market ka haal" -> Yahoo wali lines, data time ke saath.
+4. "Termux download karo" -> link + download shuru; "3 no line save karo" / "github link pe le jao".
+5. "Mujhe 10 baje khana yaad rakhna" -> Clock me alarm.
+6. Sone ka bhav (R6-4) ab bhi unverified.

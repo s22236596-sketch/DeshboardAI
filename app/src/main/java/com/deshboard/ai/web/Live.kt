@@ -19,6 +19,7 @@ object Live {
         data class Weather(val city: String) : Ask()
         data class Crypto(val ids: List<String>) : Ask()
         data class Fx(val base: String, val quote: String) : Ask()
+        data class Stock(val symbols: List<String>) : Ask()
     }
 
     data class Answer(val title: String, val url: String, val text: String)
@@ -61,6 +62,7 @@ object Live {
         val coins = COINS.filterKeys { it.containsMatchIn(query) }.values.toList()
         if (coins.isNotEmpty()) return if (PRICE_WORD.containsMatchIn(query)) Ask.Crypto(coins.take(4)) else null
         fx(query)?.let { return it }
+        stock(query)?.let { return it }
         if (!WEATHER.containsMatchIn(query)) return null
         val city = Regex("\\p{L}+").findAll(query.lowercase()).map { it.value }.filter { it !in WEATHER_FILLER }.toList()
         return if (city.size in 1..3) Ask.Weather(city.joinToString(" ")) else null
@@ -98,6 +100,7 @@ object Live {
                 "https://api.coingecko.com/api/v3/simple/price?ids=${ask.ids.joinToString(",")}" +
                     "&vs_currencies=usd,inr&include_24hr_change=true&include_last_updated_at=true"
             )?.let { formatCrypto(it, ask.ids, ZoneId.systemDefault()) }
+            is Ask.Stock -> stocks(ask.symbols, http)
             is Ask.Fx -> get(http, "https://open.er-api.com/v6/latest/${ask.base}")?.let { formatFx(it, ask.base, ask.quote, ZoneId.systemDefault()) }
         }
     } catch (_: Exception) {
@@ -107,6 +110,63 @@ object Live {
     private fun get(http: Http, url: String): JSONObject? {
         val r = http.getJson(url, null)
         return if (r.ok) JSONObject(r.text()) else null
+    }
+
+    // ---------------------------------------------------------------- share market
+
+    private val BANK_NIFTY = words("bank\\s*nifty")
+    private val SENSEX = words("sensex")
+    private val NIFTY = words("nifty(\\s*50)?")
+    private val NASDAQ = words("nasdaq")
+    private val SHARE_MARKET = Regex("\\b(share|stock)\\s*market\\b", RegexOption.IGNORE_CASE)
+    private val STOCK_EXPLAIN = words("hota|hoti|what is|samjh\\w*|sikh\\w*|learn|invest\\w*|how to")
+    private val INDEX_NAMES = mapOf("^BSESN" to "Sensex", "^NSEI" to "Nifty 50", "^NSEBANK" to "Bank Nifty", "^IXIC" to "Nasdaq Composite")
+
+    /** Sensex / Nifty / "share market" questions: a plain "share market" means the two big Indian indexes. */
+    private fun stock(query: String): Ask.Stock? {
+        if (STOCK_EXPLAIN.containsMatchIn(query)) return null
+        val bank = BANK_NIFTY.find(query)
+        val rest = if (bank != null) query.replaceRange(bank.range, " ".repeat(bank.value.length)) else query
+        val syms = ArrayList<String>()
+        if (SENSEX.containsMatchIn(rest)) syms.add("^BSESN")
+        if (NIFTY.containsMatchIn(rest)) syms.add("^NSEI")
+        if (bank != null) syms.add("^NSEBANK")
+        if (NASDAQ.containsMatchIn(query)) syms.add("^IXIC")
+        if (syms.isEmpty() && SHARE_MARKET.containsMatchIn(query)) { syms.add("^BSESN"); syms.add("^NSEI") }
+        return if (syms.isEmpty()) null else Ask.Stock(syms)
+    }
+
+    private fun stocks(symbols: List<String>, http: Http): Answer? {
+        val zone = ZoneId.systemDefault()
+        val lines = symbols.mapNotNull { s ->
+            get(http, "https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(s, "UTF-8") + "?range=1d&interval=1d")?.let { formatStock(it, zone) }
+        }
+        if (lines.isEmpty()) return null
+        return Answer(
+            "Yahoo Finance: share market", "https://finance.yahoo.com/quote/" + URLEncoder.encode(symbols.first(), "UTF-8"),
+            "Share market index (Yahoo Finance; market band ho to last close ka data hota hai):\n" + lines.joinToString("\n")
+        )
+    }
+
+    fun formatStock(j: JSONObject, zone: ZoneId): String? {
+        val meta = j.optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)?.optJSONObject("meta") ?: return null
+        val price = meta.optDouble("regularMarketPrice", Double.NaN)
+        if (price.isNaN() || price <= 0) return null
+        fun n(v: Double) = String.format(Locale.US, "%,.2f", v)
+        var pct = meta.optDouble("regularMarketChangePercent", Double.NaN)
+        if (pct.isNaN()) {
+            val prev = meta.optDouble("chartPreviousClose", Double.NaN)
+            if (!prev.isNaN() && prev > 0) pct = (price - prev) / prev * 100
+        }
+        val sym = meta.optString("symbol")
+        return buildString {
+            append(INDEX_NAMES[sym] ?: meta.optString("longName", sym)).append(": ").append(n(price))
+            if (!pct.isNaN()) append(" (").append(String.format(Locale.US, "%+.2f%%", pct)).append(')')
+            val hi = meta.optDouble("regularMarketDayHigh", Double.NaN)
+            val lo = meta.optDouble("regularMarketDayLow", Double.NaN)
+            if (!hi.isNaN() && !lo.isNaN()) append(", din ka high ").append(n(hi)).append(" / low ").append(n(lo))
+            if (meta.has("regularMarketTime")) append(", data time ").append(stamp(meta.getLong("regularMarketTime"), zone))
+        }
     }
 
     // ---------------------------------------------------------------- weather

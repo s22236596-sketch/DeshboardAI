@@ -231,7 +231,10 @@ private fun moduleIcon(name: String): Int {
     }
 }
 
-private fun systemPrompt(hinglish: Boolean): String =
+private fun systemPrompt(hinglish: Boolean, name: String = ""): String =
+    baseSystemPrompt(hinglish) + (if (name.isNotBlank() && name != "User") " The user's name is $name." else "")
+
+private fun baseSystemPrompt(hinglish: Boolean): String =
     if (hinglish) {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
             "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise. " +
@@ -542,7 +545,8 @@ private fun DeshboardApp() {
         val alarm = if (resumeId == null) Actions.alarm(norm, now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE)) else null
         val fromReply = if (resumeId == null && prevMsg != null) Actions.fromReply(norm, prevMsg.text, historyText(prevMsg)) else null
         val app = if (resumeId == null && webOn) Actions.appToGet(norm) else null
-        val handled = alarm != null || fromReply != null || app == "termux"
+        val newName = if (resumeId == null && alarm == null) Actions.name(norm) else null
+        val handled = alarm != null || fromReply != null || app == "termux" || newName != null
         val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
@@ -557,11 +561,22 @@ private fun DeshboardApp() {
         val trackEv = useTools || directUrl != null || lookUp != null
         val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
         val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
-        val system = systemPrompt(hinglish) + (if (useTools) webPrompt() else "") +
+        val system = systemPrompt(hinglish, userName) + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
                 "If the user wants live or online information, say clearly that you cannot browse right now and tell them to turn on " +
                 "\"Web search & read\" and add the Tavily key in Settings. Do not pretend to search or invent current facts." else "")
         val stream = streaming
+        // Replies the app makes itself appear line by line, like a model answer, instead of all at once.
+        suspend fun reveal(id: String, text: String) {
+            if (!stream) { setReply(id, text); return }
+            val sb = StringBuilder()
+            for ((i, line) in text.split("\n").withIndex()) {
+                if (i > 0) sb.append('\n')
+                sb.append(line)
+                setReply(id, sb.toString())
+                if (line.isNotBlank()) delay(150)
+            }
+        }
         genJob = scope.launch {
             val acc = StringBuilder() // only the new text of this run
             // On Continue the new text is joined onto the old one cleanly (no glued words, no "Sorry..." replies).
@@ -569,7 +584,7 @@ private fun DeshboardApp() {
             fun shown(): String = ToolLeak.strip(if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined())
             try {
                 if (gemma != null) {
-                    setReply(replyId, withContext(Dispatchers.IO) { Models.reply(appCtx, gemma, webOn && Gate.allowDownload(prompt)) })
+                    reveal(replyId, withContext(Dispatchers.IO) { Models.reply(appCtx, gemma, webOn && Gate.allowDownload(prompt)) })
                     return@launch
                 }
                 if (saveNow != null) {
@@ -577,7 +592,13 @@ private fun DeshboardApp() {
                     return@launch
                 }
                 if (handled) {
-                    setReply(replyId, withContext(Dispatchers.IO) { Actions.run(appCtx, alarm, fromReply) })
+                    if (newName != null) {
+                        userName = newName
+                        store.putStr("name", newName)
+                        reveal(replyId, "Theek hai, ab se main aapko $newName bulaunga. Ye naam app me save ho gaya, kabhi bhi badal sakte ho.")
+                    } else {
+                        reveal(replyId, withContext(Dispatchers.IO) { Actions.run(appCtx, alarm, fromReply) })
+                    }
                     return@launch
                 }
                 if (appOnly && tools != null) {
@@ -634,6 +655,8 @@ private fun DeshboardApp() {
                 if (resumeId != null && base.isNotBlank()) {
                     setReply(replyId, shown())
                     toast("Continue nahi ho paya: " + (t.message ?: t.javaClass.simpleName))
+                } else if (Actions.isOverflow(t.message)) {
+                    setReply(replyId, "⚠️ Is chat me itna text ho gaya ki model ki memory (context) bhar gayi. Naya chat shuru karo ya chhota sawal pucho.")
                 } else {
                     setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
                 }

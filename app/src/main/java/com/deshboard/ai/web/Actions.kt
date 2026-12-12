@@ -34,6 +34,28 @@ object Actions {
         return Alarm(h, min, note.ifBlank { "Reminder" })
     }
 
+
+    private val NAME_STOP = setOf("hai", "h", "he", "hain", "hu", "hoon", "yaad", "rakhna", "rakho", "rakh", "aur", "or", "and", "please", "plz", "pls", "save", "kar", "karo", "kr", "mujhe", "main", "mai", "i")
+    private val NAME_BAD = setOf("kya", "kaun", "kon", "what", "whats", "who", "batao", "bolo", "bata", "yaad", "kaise", "kab")
+
+    /** "Mera naam Shahnawaz hai yaad rakhna": the app keeps the name itself, so nobody promises memory that does not exist. */
+    fun name(t: String): String? {
+        if ("?" in t) return null
+        val m = re("""\b(?:mera|mara|my)\s+(?:naam|nam|name)\b(.*)""").find(t) ?: return null
+        val take = ArrayList<String>()
+        for (w in re("""\p{L}+""").findAll(m.groupValues[1]).map { it.value }) {
+            val l = w.lowercase()
+            if (take.isEmpty() && l in setOf("is", "h", "hai", "he")) continue
+            if (l in NAME_STOP || take.size >= 2) break
+            if (take.isEmpty() && l in NAME_BAD) return null
+            take.add(l.replaceFirstChar { it.uppercase() })
+        }
+        return take.joinToString(" ").takeIf { it.length in 2..30 }
+    }
+
+    /** The model's window was already full before it could answer ("Not enough space left in the context window"). */
+    fun isOverflow(msg: String?): Boolean = msg != null && re("""context window|not enough space left""").containsMatchIn(msg)
+
     private val URL = re("""https?://(?:[^\s()<>\[\]"*`]|\([^\s()]*\))+""")
 
     /** "3 no line file me save karo", "GitHub link pe le jao": both work on the previous reply. */
