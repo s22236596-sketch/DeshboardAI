@@ -18,7 +18,8 @@ data class ModuleInfo(
     val lastUsed: Long = 0L
 )
 
-data class Msg(val id: String, val text: String, val fromUser: Boolean, val time: Long)
+/** [extra] is optional JSON from web tools (sources, images, downloads, steps); empty for normal messages. */
+data class Msg(val id: String, val text: String, val fromUser: Boolean, val time: Long, val extra: String = "")
 
 data class Chat(val id: String, val title: String, val updated: Long, val msgs: List<Msg>)
 
@@ -31,14 +32,17 @@ fun fmtTime(ms: Long): String = SimpleDateFormat("h:mm a", Locale.getDefault()).
 fun fmtDate(ms: Long): String = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(ms))
 
 fun fmtSize(b: Long): String = when {
-    b >= (1L shl 30) -> String.format(Locale.US, "%.1f GB", b / 1073741824.0)
-    b >= (1L shl 20) -> String.format(Locale.US, "%.0f MB", b / 1048576.0)
-    else -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+    // Decimal units (1 GB = 1,000,000,000 bytes) so the size matches what the phone's file manager shows.
+    b >= 1_000_000_000L -> String.format(Locale.US, "%.2f GB", b / 1e9)
+    b >= 1_000_000L -> String.format(Locale.US, "%.0f MB", b / 1e6)
+    else -> String.format(Locale.US, "%.0f KB", b / 1e3)
 }
 
 /** Simple on-device persistence: SharedPreferences for settings, JSON files for modules and chats. */
 class Store(private val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("deshboard", Context.MODE_PRIVATE)
+    /** Separate file so backup rules can exclude the API key. */
+    private val secrets = ctx.getSharedPreferences("secrets", Context.MODE_PRIVATE)
     val modulesDir: File = File(ctx.filesDir, "modules").also { it.mkdirs() }
     private val modulesFile = File(ctx.filesDir, "modules.json")
     private val chatsFile = File(ctx.filesDir, "chats.json")
@@ -47,6 +51,9 @@ class Store(private val ctx: Context) {
     fun bool(key: String, def: Boolean): Boolean = prefs.getBoolean(key, def)
     fun putStr(key: String, v: String) = prefs.edit().putString(key, v).apply()
     fun putBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
+
+    fun tavilyKey(): String = secrets.getString("tavily", "") ?: ""
+    fun putTavilyKey(v: String) = secrets.edit().putString("tavily", v.trim()).apply()
 
     private fun writeAtomic(file: File, text: String) {
         val tmp = File(file.path + ".tmp")
@@ -96,7 +103,7 @@ class Store(private val ctx: Context) {
                     title = c.optString("title", "Chat"),
                     updated = c.optLong("updated"),
                     msgs = (0 until ms.length()).map { ms.getJSONObject(it) }.map { m ->
-                        Msg(m.getString("id"), m.getString("text"), m.getBoolean("user"), m.optLong("time"))
+                        Msg(m.getString("id"), m.getString("text"), m.getBoolean("user"), m.optLong("time"), m.optString("extra", ""))
                     }
                 )
             }
@@ -110,7 +117,7 @@ class Store(private val ctx: Context) {
         list.forEach { c ->
             val ms = JSONArray()
             c.msgs.forEach { m ->
-                ms.put(JSONObject().put("id", m.id).put("text", m.text).put("user", m.fromUser).put("time", m.time))
+                ms.put(JSONObject().put("id", m.id).put("text", m.text).put("user", m.fromUser).put("time", m.time).apply { if (m.extra.isNotEmpty()) put("extra", m.extra) })
             }
             arr.put(JSONObject().put("id", c.id).put("title", c.title).put("updated", c.updated).put("msgs", ms))
         }

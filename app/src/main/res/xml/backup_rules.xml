@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- The Tavily API key lives in secrets.xml and must never leave the phone via backup. -->
+    <exclude domain="sharedpref" path="secrets.xml" />
+    <!-- Downloaded model files are huge and re-importable. -->
+    <exclude domain="file" path="modules/" />
+</full-backup-content>

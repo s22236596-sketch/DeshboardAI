@@ -11,7 +11,11 @@ Native Android UI prototype built with Kotlin and Jetpack Compose. The project r
 - Module details with metadata and load/unload/delete/cancel actions.
 - Settings with default module, Hinglish/streaming switches, font size/theme controls, storage actions and About.
 
-## Current scope
+## What is real now (v0.4.x)
+
+On-device Gemma via LiteRT-LM (.litertlm), saved chats, Tavily web search / read page / images / download cards, direct file download into Downloads/DeshboardAI. See BUG_REPORT.md for tested bugs and fixes.
+
+## Original prototype scope (historical)
 
 This is a UI-first prototype. The Gemma/Phi/Llama entries demonstrate the supplied design only; no model runtime, real model import/download, persistent chat database, voice transcription or attachment picker is connected yet. Demo chat replies disclose that the on-device model runtime is not connected. Module load/delete state is in memory and resets when the app restarts.
 

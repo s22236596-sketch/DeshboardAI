@@ -1,0 +1,397 @@
+package com.deshboard.ai.web
+
+import android.content.Context
+import com.google.ai.edge.litertlm.OpenApiTool
+import com.google.ai.edge.litertlm.ToolProvider
+import com.google.ai.edge.litertlm.tool
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * The tools the on-device model can call for one reply. Everything they find is recorded in [evidence]
+ * (numbered sources, images, download cards, step log) so the UI can show it next to the answer.
+ *
+ * Results handed back to the model are kept short: a 2B model has a small context and every extra
+ * thousand characters costs seconds on a phone.
+ */
+class WebTools(
+    private val ctx: Context?,
+    private val key: String,
+    val evidence: Evidence,
+    private val allowDownload: Boolean,
+    private val http: Http = Http(),
+    private val onChange: () -> Unit = {}
+) {
+    private class Pg(val url: String, val title: String, val pages: List<String>, val data: PageData?)
+
+    private val cache = HashMap<String, Pg>()
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun JSONObject.str(k: String): String {
+        val v = opt(k)
+        return if (v == null || v == JSONObject.NULL) "" else v.toString().trim()
+    }
+
+    private fun JSONObject.int(k: String, def: Int): Int {
+        val v = opt(k)
+        return (v as? Number)?.toInt() ?: str(k).toDoubleOrNull()?.toInt() ?: def
+    }
+
+    private inline fun <T> step(kind: String, label: String, url: String = "", block: () -> T): T {
+        val i = evidence.begin(kind, label, url)
+        onChange()
+        try {
+            val r = block()
+            evidence.end(i)
+            onChange()
+            return r
+        } catch (t: Throwable) {
+            evidence.end(i, failed = true)
+            onChange()
+            throw t
+        }
+    }
+
+    private fun tavily(): Tavily {
+        if (key.isBlank()) throw ToolError("Tavily key set nahi hai. Settings me key daalni hogi.")
+        return Tavily(key, http)
+    }
+
+    private fun hostOf(url: String): String = Urls.clean(url)?.let { Urls.host(it) } ?: url.take(40)
+
+    private fun mb(b: Long): String = when {
+        b < 0 -> ""
+        b >= 1L shl 20 -> String.format(Locale.US, "%.1f MB", b / 1048576.0)
+        else -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+    }
+
+    // ---------------------------------------------------------------- page loading
+
+    private fun load(rawUrl: String): Pg {
+        val url = Urls.clean(rawUrl) ?: throw ToolError("URL samajh nahi aaya. Poora link do, jaise https://example.com/page")
+        cache[Urls.key(url)]?.let { return it }
+        http.guard(url) // private/LAN address -> stop here, never forward it to a third party
+
+        var data: PageData? = null
+        var text = ""
+        var title = ""
+        var err: ToolError? = null
+        try {
+            val r = http.get(url)
+            val mime = r.mime
+            when {
+                r.ok && (mime == "text/html" || mime == "application/xhtml+xml" || mime.isEmpty()) -> {
+                    data = Readable.parseBytes(r.bytes, r.charsetName, r.url)
+                    text = data.text
+                    title = data.title
+                }
+                r.ok && mime.startsWith("text/") -> {
+                    text = r.text()
+                    title = Urls.fileName(r.url).ifEmpty { Urls.host(r.url) }
+                }
+                r.ok && mime == "application/pdf" -> { /* handled by Tavily extract below */ }
+                r.ok -> throw ToolError("Ye ${mime.ifEmpty { "unknown" }} file hai, padhne layak page nahi. Download chahiye to find_downloads use karo.")
+                else -> err = ToolError("Site ne HTTP ${r.code} diya.")
+            }
+        } catch (e: ToolError) {
+            if (e.message?.startsWith("Ye ") == true) throw e
+            err = e
+        }
+        if ((text.length < 300 || err != null) && key.isNotBlank()) {
+            try {
+                val md = tavily().extract(url, advanced = text.isEmpty())
+                if (md.length > text.length) {
+                    text = md
+                    if (title.isBlank()) title = Urls.host(url)
+                }
+            } catch (e: ToolError) {
+                if (err == null && text.isBlank()) err = e
+            }
+        }
+        if (text.isBlank()) throw err ?: ToolError("Is page me padhne layak text nahi mila (shayad JS ya login wala page).")
+        val pg = Pg(url, title.ifBlank { Urls.host(url) }, Readable.paginate(text), data)
+        cache[Urls.key(url)] = pg
+        return pg
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    private fun webSearch(a: JSONObject): String {
+        val q = a.str("query")
+        if (q.isBlank()) throw ToolError("Search ke liye query chahiye.")
+        val plan = Fresh.plan(q)
+        val topic = if (a.str("topic").equals("news", true)) "news" else plan.topic
+        val range = a.str("time_range").lowercase().takeIf { it in setOf("day", "week", "month", "year") } ?: plan.range
+        var r = step("search", "Searching: ${q.take(60)}") { tavily().search(q, topic, range, maxResults = 5, answer = true) }
+        if (r.hits.isEmpty() && (range != null || topic == "news")) {
+            // Too strict a date filter found nothing: retry once without it.
+            r = try { tavily().search(q, "general", null, maxResults = 5, answer = true) } catch (_: ToolError) { r }
+        }
+        if (r.hits.isEmpty()) return "Koi result nahi mila. Query badal kar try karo."
+        val fresh = range != null
+        return buildString {
+            append("Search results for \"").append(q).append("\":\n")
+            if (r.answer.isNotBlank()) append("Quick summary (unverified, check with sources): ").append(r.answer.take(400)).append("\n")
+            for (h in r.hits) {
+                val n = evidence.cite(h.url, h.title, h.snippet)
+                append('\n').append('[').append(n).append("] ").append(h.title.take(100)).append(" - ").append(Urls.host(h.url))
+                if (h.date.isNotBlank()) append(" (").append(h.date.take(10)).append(')')
+                append('\n').append(h.snippet.replace(Regex("\\s+"), " ").take(300))
+            }
+            if (fresh && r.hits.any { it.date.isBlank() }) {
+                append("\n\nNote: jin results par date nahi hai unki taazgi confirm nahi. Price/news batate waqt source ka naam aur date likho; date na ho to saaf bolo ki date confirm nahi.")
+            }
+            append("\n\nJawab me sirf upar di gayi [n] numbering se cite karo, aur [n] wahi lagao jis source se wo baat li hai. Poori detail ke liye read_page(url) use karo.")
+        }.also { onChange() }
+    }
+
+    private fun readPage(a: JSONObject): String {
+        val raw = a.str("url")
+        val pg = step("read", "Reading ${hostOf(raw)}", raw) { load(raw) }
+        val n = evidence.cite(pg.url, pg.title)
+        onChange()
+        val p = a.int("page", 1).coerceIn(1, pg.pages.size)
+        return buildString {
+            append("Content of source [").append(n).append("] from ").append(Urls.host(pg.url))
+            if (pg.pages.size > 1) append(" (part ").append(p).append("/").append(pg.pages.size).append(")")
+            append(" (do not repeat this line in the answer):\n\n")
+            append(pg.pages[p - 1])
+            if (p < pg.pages.size) append("\n\n(Aur padhna ho to read_page(url, page=${p + 1}) ya find_in_page(url, text) use karo.)")
+        }
+    }
+
+    private fun findInPage(a: JSONObject): String {
+        val raw = a.str("url")
+        val needle = a.str("text")
+        if (needle.isBlank()) throw ToolError("Kya dhundna hai? text do.")
+        val pg = step("find", "Searching page for \"${needle.take(40)}\"", raw) { load(raw) }
+        val n = evidence.cite(pg.url, pg.title)
+        onChange()
+        val hits = Readable.find(pg.pages, needle)
+        if (hits.isEmpty()) return "[$n] \"$needle\" is page par nahi mila (${pg.pages.size} pages check kiye)."
+        return buildString {
+            append('[').append(n).append("] \"").append(needle).append("\" ").append(hits.size).append(" jagah mila:\n")
+            hits.forEach { append("- page ").append(it.page).append(": ").append(it.snippet).append('\n') }
+            append("Poora page padhne ke liye read_page(url, page=N).")
+        }
+    }
+
+    private fun pageLinks(a: JSONObject): String {
+        val raw = a.str("url")
+        val filter = a.str("filter").lowercase()
+        val pg = step("links", "Links on ${hostOf(raw)}", raw) { load(raw) }
+        val d = pg.data ?: return "Is page ke links nahi mil sake (page sirf text me extract hua)."
+        val sel = d.links.filter { filter.isEmpty() || it.text.lowercase().contains(filter) || it.url.lowercase().contains(filter) }.take(15)
+        return buildString {
+            if (sel.isEmpty()) append("Koi matching link nahi mila.") else {
+                append("Links on ").append(Urls.host(pg.url)).append(":\n")
+                sel.forEachIndexed { i, l -> append(i + 1).append(". ").append(l.text.take(70)).append(" - ").append(l.url).append('\n') }
+            }
+            d.next?.let { append("\nNext page: ").append(it) }
+        }
+    }
+
+    private fun searchImages(a: JSONObject): String {
+        val q = a.str("query")
+        if (q.isBlank()) throw ToolError("Image search ke liye query chahiye.")
+        val r = step("images", "Images: ${q.take(50)}") { tavily().search(q, maxResults = 3, images = true, answer = false) }
+        val added = evidence.addImages(r.images.map { WebImage(it.url, it.desc) })
+        onChange()
+        if (r.images.isEmpty()) return "Koi image nahi mili."
+        return buildString {
+            append(added).append(" images user ko chat me dikha di gayi hain. URL mat likho; bas 1-2 line me batao ki kya dikh raha hai.\n")
+            r.images.take(4).forEachIndexed { i, im -> if (im.desc.isNotBlank()) append("Image ").append(i + 1).append(": ").append(im.desc.take(120)).append('\n') }
+        }
+    }
+
+    private fun looksLikeUrl(t: String): Boolean = t.contains("://") || t.startsWith("www.", ignoreCase = true)
+
+    private fun findDownloads(a: JSONObject): String {
+        val t = a.str("query").ifBlank { a.str("url") }
+        if (t.isBlank()) throw ToolError("Kya download dhundna hai? query ya page URL do.")
+        // The user gave a direct file link: no search needed. If they also said "download", just save it.
+        val direct = if (looksLikeUrl(t)) Urls.clean(t)?.takeIf { Readable.fileExt(it) != null } else null
+        if (direct != null && allowDownload) return downloadFile(JSONObject().put("url", direct))
+
+        val found = ArrayList<Pair<String, String>>() // url to label
+        step("files", "Finding downloads: ${t.take(50)}") {
+            if (direct != null) {
+                found.add(direct to Urls.fileName(direct))
+            } else if (looksLikeUrl(t)) {
+                val url = Urls.clean(t) ?: throw ToolError("URL samajh nahi aaya.")
+                load(url).data?.files?.take(8)?.forEach { found.add(it.url to it.text) }
+            } else {
+                val r = tavily().search("$t download", maxResults = 6, answer = false)
+                r.hits.filter { Readable.fileExt(it.url) != null }.forEach { found.add(it.url to it.title) }
+                for (h in r.hits.filter { Readable.fileExt(it.url) == null }.take(3)) {
+                    if (found.size >= 8) break
+                    try {
+                        load(h.url).data?.files?.take(3)?.forEach { f -> found.add(f.url to f.text) }
+                    } catch (_: ToolError) {
+                    }
+                }
+            }
+        }
+        val uniq = found.distinctBy { Urls.key(it.first) }.take(10)
+        val probed = probeAll(uniq)
+        // A direct link is what the user asked for, so it is never filtered by name; searched results are.
+        val items = (if (direct != null) probed else Pick.filter(probed, t)).take(7)
+        evidence.addDownloads(items)
+        onChange()
+        if (items.isEmpty()) {
+            return "Koi bharosemand seedhi download link nahi mili jo \"${t.take(60)}\" se match karti ho. " +
+                "User ko batao ki official website ya Play Store / F-Droid se lein; third-party store ke installer mat batao."
+        }
+        return buildString {
+            append(items.size).append(" download link mile (cards user ko dikh rahe hain):\n")
+            items.forEachIndexed { i, d ->
+                append(i + 1).append(". ").append(d.name).append(" (").append(d.ext.ifBlank { "file" })
+                if (d.size > 0) append(", ").append(mb(d.size))
+                append(") - ").append(d.url).append('\n')
+            }
+            if (allowDownload) {
+                append("User ne download bola hai: sabse sahi link ke saath download_file(url) chalao.")
+            } else {
+                append("Abhi download mat karo. Jawab me upar ke links (naam + URL) text me bhi likh do, taaki user copy kar sake.")
+            }
+        }
+    }
+
+    /** Checks each candidate with a HEAD request in parallel; drops dead links and HTML pages. */
+    private fun probeAll(cands: List<Pair<String, String>>): List<DownloadItem> {
+        if (cands.isEmpty()) return emptyList()
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures = cands.map { (url, label) ->
+                pool.submit(Callable<DownloadItem?> {
+                    val r = http.probe(url)
+                    val blocked = r != null && r.code in setOf(401, 403, 405, 406, 429)
+                    // Blocked (not missing) probes of a link that ends in a file extension are still shown, just without a size.
+                    val keepUnknown = blocked && Readable.fileExt(url) != null
+                    if (r != null && !keepUnknown && (r.code >= 400 || r.mime == "text/html")) return@Callable null
+                    val good = if (keepUnknown) null else r
+                    val name = Downloader.nameFor(good?.disposition, good?.url ?: url, good?.mime ?: "").ifBlank { label }
+                    val ext = Readable.fileExt(url) ?: name.substringAfterLast('.', "").lowercase().take(6)
+                    DownloadItem(name, good?.url ?: url, ext, good?.length ?: -1, Urls.host(url))
+                })
+            }
+            return futures.mapNotNull { f ->
+                try { f.get(10, TimeUnit.SECONDS) } catch (_: Exception) { null }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** Saves a direct file link right now (used by the app itself before the model answers). Never throws. */
+    fun downloadNow(url: String): String = try {
+        downloadFile(JSONObject().put("url", url))
+    } catch (e: ToolError) {
+        "Error: ${e.message}"
+    } catch (e: Exception) {
+        "Error: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    private fun downloadFile(a: JSONObject): String {
+        if (!allowDownload) {
+            return "Error: Is message me user ne download karne ko nahi kaha, isliye file save nahi ki. " +
+                "Cards/link dikhao aur poochho ki download karna hai ya nahi."
+        }
+        val c = ctx ?: throw ToolError("Download abhi available nahi hai.")
+        val raw = a.str("url")
+        val url = Urls.clean(raw) ?: throw ToolError("Download link sahi nahi hai.")
+        val item = step("download", "Downloading ${Urls.fileName(url).ifBlank { Urls.host(url) }.take(40)}", url) {
+            Downloader.save(c, url, http)
+        }
+        evidence.putDownload(item)
+        onChange()
+        return "File save ho gayi: ${item.name} (${mb(item.size)}). Location: ${item.saved}. User ko bata do."
+    }
+
+    private fun calculate(a: JSONObject): String {
+        val e = a.str("expression")
+        val v = step("calc", "Calculating: ${e.take(50)}") { Calc.eval(e) }
+        return "$e = $v"
+    }
+
+    private fun datetime(@Suppress("UNUSED_PARAMETER") a: JSONObject): String {
+        val now = ZonedDateTime.now()
+        val nice = now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, hh:mm a", Locale.ENGLISH))
+        return "$nice (${now.zone}). ISO: ${now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)}"
+    }
+
+    // ---------------------------------------------------------------- tool registry
+
+    private inner class Fn(
+        val name: String,
+        desc: String,
+        props: List<Triple<String, String, String>>,
+        required: List<String>,
+        val run: (JSONObject) -> String
+    ) : OpenApiTool {
+        private val json: String = JSONObject().apply {
+            put("name", name)
+            put("description", desc)
+            put("parameters", JSONObject().apply {
+                put("type", "object")
+                put("properties", JSONObject().apply {
+                    props.forEach { (n, t, d) -> put(n, JSONObject().put("type", t).put("description", d)) }
+                })
+                put("required", JSONArray(required))
+            })
+        }.toString()
+
+        override fun getToolDescriptionJsonString(): String = json
+
+        override fun execute(paramsJsonString: String): String {
+            val args = try { JSONObject(paramsJsonString) } catch (_: Exception) { JSONObject() }
+            return try {
+                run(args)
+            } catch (e: ToolError) {
+                "Error: ${e.message}"
+            } catch (e: Exception) {
+                "Error: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun urlParam(desc: String = "Full page URL starting with https://") = Triple("url", "string", desc)
+
+    private val fns: List<Fn> by lazy {
+        listOf(
+            Fn("web_search", "Search the web for current facts, news, prices or anything you are unsure about. Returns numbered sources [n].",
+                listOf(
+                    Triple("query", "string", "Short search query"),
+                    Triple("topic", "string", "Optional: 'news' for news, otherwise leave empty"),
+                    Triple("time_range", "string", "Optional: day, week, month or year")
+                ), listOf("query"), this::webSearch),
+            Fn("read_page", "Open a web page and read it. Long pages are split into numbered pages; use page=2,3 to scroll.",
+                listOf(urlParam(), Triple("page", "integer", "Page number to read, starting at 1")), listOf("url"), this::readPage),
+            Fn("find_in_page", "Find a word or phrase inside a web page and get the matching snippets.",
+                listOf(urlParam(), Triple("text", "string", "Word or phrase to find")), listOf("url", "text"), this::findInPage),
+            Fn("page_links", "List links on a web page (next page, related pages). Optionally filter by a word.",
+                listOf(urlParam(), Triple("filter", "string", "Optional word the link text or address must contain")), listOf("url"), this::pageLinks),
+            Fn("search_images", "Find pictures for the user. They are shown in the chat automatically.",
+                listOf(Triple("query", "string", "What the pictures should show")), listOf("query"), this::searchImages),
+            Fn("find_downloads", "Find direct download links (apk, pdf, zip, ...) for a topic or on a page. Shows download cards; does NOT download.",
+                listOf(Triple("query", "string", "What to look for, or a page URL")), listOf("query"), this::findDownloads),
+            Fn("download_file", "Download a file to the phone. Use ONLY when the user clearly asked you to download it.",
+                listOf(urlParam("Direct file URL")), listOf("url"), this::downloadFile),
+            Fn("calculate", "Calculate a maths expression exactly. Always use this for arithmetic. Supports + - * / ^ ( ) % sqrt.",
+                listOf(Triple("expression", "string", "For example (12.5*4)+sqrt(81)")), listOf("expression"), this::calculate),
+            Fn("get_datetime", "Get today's date, time and time zone of the phone.", emptyList(), emptyList(), this::datetime)
+        )
+    }
+
+    fun providers(): List<ToolProvider> = fns.map { tool(it) }
+
+    /** Runs a tool by name without the model (used by tests and by the Test button). */
+    fun runForTest(name: String, args: JSONObject): String = fns.first { it.name == name }.execute(args.toString())
+}

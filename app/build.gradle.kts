@@ -11,8 +11,8 @@ android {
         applicationId = "com.deshboard.ai"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.3.0"
+        versionCode = 8
+        versionName = "0.4.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -21,6 +21,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {
@@ -42,5 +46,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
     implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("org.jsoup:jsoup:1.18.3")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

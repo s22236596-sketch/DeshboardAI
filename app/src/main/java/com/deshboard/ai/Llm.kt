@@ -11,6 +11,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ToolProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -19,7 +20,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Real on-device inference through Google's LiteRT-LM runtime (.litertlm models, CPU backend).
+ * Real on-device inference through Google's LiteRT-LM runtime (.litertlm models, CPU backend); optional web tools run automatically inside a reply.
  * Only one module is loaded at a time to keep RAM use under control.
  */
 object Llm {
@@ -110,6 +111,7 @@ object Llm {
         history: List<Pair<Boolean, String>>,
         prompt: String,
         system: String,
+        tools: List<ToolProvider> = emptyList(),
         onToken: (String) -> Unit
     ) {
         gate.withLock {
@@ -121,7 +123,9 @@ object Llm {
             val config = ConversationConfig(
                 systemInstruction = Contents.of(system),
                 initialMessages = initial,
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.8)
+                tools = tools,
+                // Tool calls need exact URLs/queries, so be less "creative" when tools are on.
+                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = if (tools.isEmpty()) 0.8 else 0.5)
             )
             e.createConversation(config).use { conversation ->
                 try {

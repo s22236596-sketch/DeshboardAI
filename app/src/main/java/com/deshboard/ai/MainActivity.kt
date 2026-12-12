@@ -108,6 +108,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -124,12 +125,28 @@ import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.outlined.Language
+import com.deshboard.ai.web.Cite
+import com.deshboard.ai.web.DownloadItem
+import com.deshboard.ai.web.Downloader
+import com.deshboard.ai.web.Evidence
+import com.deshboard.ai.web.Gate
+import com.deshboard.ai.web.Join
+import com.deshboard.ai.web.Urls
+import com.deshboard.ai.web.Tavily
+import com.deshboard.ai.web.ToolError
+import com.deshboard.ai.web.WebTools
 
-private object Dsh {
+internal object Dsh {
     var dark = false
     var fontScale = 1f
     private fun c(l: Long, d: Long) = Color(if (dark) d else l)
@@ -170,6 +187,7 @@ private sealed interface Dlg {
     data class Info(val title: String, val body: String) : Dlg
     object ClearHistory : Dlg
     object About : Dlg
+    object TavilyKey : Dlg
     object EditName : Dlg
     object PickDefault : Dlg
     object Prompts : Dlg
@@ -205,11 +223,34 @@ private fun moduleIcon(name: String): Int {
 private fun systemPrompt(hinglish: Boolean): String =
     if (hinglish) {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
-            "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise."
+            "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise." + HONESTY
     } else {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
-            "Reply in the same language the user writes in. Be clear, friendly and concise."
+            "Reply in the same language the user writes in. Be clear, friendly and concise." + HONESTY
     }
+
+private const val HONESTY =
+    " You only see the current chat: you have no memory of other chats and cannot save anything for later, so never promise to " +
+        "\"remember\" something for the future; say you will use it only while this chat lasts. " +
+        "Never claim you searched or checked the internet unless a tool result was given to you."
+
+private fun webPrompt(): String {
+    val today = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", java.util.Locale.ENGLISH))
+    return " Today is $today (phone date).\n" +
+        "You can use tools. Rules:\n" +
+        "- For anything current or that may have changed (news, prices, versions, scores, weather, who holds a post, 'latest'), or when the user asks to search or gives a link, call web_search or read_page first. Do not answer such questions from memory.\n" +
+        "- Never invent sources. Write a citation marker like [1] ONLY for a number that appeared in a tool result during this reply. If you used no source, write no [n] at all.\n" +
+        "- Use calculate for any arithmetic and get_datetime for the exact time.\n" +
+        "- Pass a URL exactly and alone, always starting with https:// , never with extra words.\n" +
+        "- For pictures call search_images; they appear in the chat by themselves, so never paste image links.\n" +
+        "- If the user only wants links, or says not to download, write the links as plain URLs in the answer (name + URL); cards are only a bonus.\n" +
+        "- If a tool Error says there is no internet / DNS failure, tell the user their phone has no internet connection right now.\n" +
+        "- To offer downloads call find_downloads. Call download_file ONLY when the user clearly asks you to download. If the user says not to download, never call it.\n" +
+        "- Never write tool names or things like [search_images] in the answer, and do not say \"I searched\"; just give the answer.\n" +
+        "- Do not ask a question and answer in the same reply. If the request is vague, make a sensible assumption, answer, and offer one short follow-up.\n" +
+        "- After search_images the pictures appear by themselves: do not describe them or say how many, at most one short line.\n" +
+        "- If a tool returns an Error, tell the user honestly what failed. Keep the final answer short and in the user's language."
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -236,6 +277,9 @@ private fun DeshboardApp() {
     var streaming by remember { mutableStateOf(store.bool("streaming", true)) }
     var userName by remember { mutableStateOf(store.str("name", "Shahnawaz")) }
     var defaultModuleId by remember { mutableStateOf(store.str("defaultModule", "")) }
+    var webOn by remember { mutableStateOf(store.bool("web", true)) }
+    var tavilyKey by remember { mutableStateOf(store.tavilyKey()) }
+    val dlStates = remember { mutableStateMapOf<String, DlState>() }
 
     val systemDark = isSystemInDarkTheme()
     val dark = when (themeName) {
@@ -318,7 +362,11 @@ private fun DeshboardApp() {
     fun persistChat() {
         if (messages.isEmpty()) return
         val msgs = messages.toList()
-        val title = msgs.firstOrNull { it.fromUser }?.text?.lines()?.lastOrNull { it.isNotBlank() }?.trim()?.take(42) ?: "Naya Chat"
+        val firstLine = msgs.firstOrNull { it.fromUser }?.text?.lines()?.lastOrNull { it.isNotBlank() }?.trim()
+        val title = if (firstLine == null) "Naya Chat" else {
+            val noUrl = firstLine.replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "").replace(Regex("\\s+"), " ").trim()
+            noUrl.ifBlank { Urls.host(Urls.clean(firstLine) ?: "").ifBlank { firstLine } }.take(42)
+        }
         val chat = Chat(currentChatId, title, nowMs(), msgs)
         val index = chats.indexOfFirst { it.id == currentChatId }
         if (index >= 0) chats.removeAt(index)
@@ -375,6 +423,32 @@ private fun DeshboardApp() {
         val index = messages.indexOfLast { it.id == id }
         if (index >= 0) messages[index] = messages[index].copy(text = text)
     }
+    fun setTime(id: String, ms: Long) {
+        val index = messages.indexOfLast { it.id == id }
+        if (index >= 0) messages[index] = messages[index].copy(time = ms)
+    }
+    fun setExtra(id: String, json: String) {
+        val index = messages.indexOfLast { it.id == id }
+        if (index >= 0 && messages[index].extra != json) messages[index] = messages[index].copy(extra = json)
+    }
+    /** What the model sees of an earlier reply: its text plus the links its tools found (so "download it" has a url). */
+    fun historyText(m: Msg): String {
+        if (m.fromUser || m.extra.isEmpty()) return m.text
+        val v = Evidence.parse(m.extra)
+        val links = buildString {
+            v.sources.take(6).forEach { append("[").append(it.n).append("] ").append(it.title.take(60)).append(" - ").append(it.url).append('\n') }
+            v.downloads.take(4).forEach { append("File: ").append(it.name).append(" - ").append(it.url).append('\n') }
+        }.trim()
+        return if (links.isEmpty()) m.text else m.text + "\n\n(Links my tools found:\n" + links + ")"
+    }
+    fun openUrl(url: String) {
+        if (!url.startsWith("http", ignoreCase = true)) return
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            toast("Link kholne ke liye koi app nahi mili")
+        }
+    }
     fun touchModule(id: String) {
         val index = modules.indexOfFirst { it.id == id }
         if (index >= 0) {
@@ -425,11 +499,26 @@ private fun DeshboardApp() {
         generating = true
         val replyId = resumeId ?: newId()
         if (resumeId == null) messages.add(Msg(replyId, "", false, nowMs()))
-        val pairs = history.map { it.fromUser to it.text }
-        val system = systemPrompt(hinglish)
+        val pairs = history.map { it.fromUser to historyText(it) }
+        val key = tavilyKey
+        // Tools only for a fresh question (not Continue), with a key, and never for greetings / attached files.
+        val useTools = webOn && key.isNotBlank() && resumeId == null && Gate.wantsTools(prompt, prompt.startsWith("File \""))
+        val ev = Evidence()
+        // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
+        val directUrl = if (webOn && resumeId == null) Gate.directFileUrl(prompt) else null
+        val trackEv = useTools || directUrl != null
+        val tools = if (useTools || directUrl != null) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
+        val webMissing = !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
+        val system = systemPrompt(hinglish) + (if (useTools) webPrompt() else "") +
+            (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
+                "If the user wants live or online information, say clearly that you cannot browse right now and tell them to turn on " +
+                "\"Web search & read\" and add the Tavily key in Settings. Do not pretend to search or invent current facts." else "")
         val stream = streaming
         genJob = scope.launch {
-            val acc = StringBuilder(base)
+            val acc = StringBuilder() // only the new text of this run
+            // On Continue the new text is joined onto the old one cleanly (no glued words, no "Sorry..." replies).
+            fun combined(): String = if (base.isNotBlank()) Join.merge(base, acc.toString()) else acc.toString()
+            fun shown(): String = if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined()
             try {
                 if (Llm.loadedId != module.id) {
                     statusText = "${module.name} load ho raha hai…"
@@ -437,21 +526,40 @@ private fun DeshboardApp() {
                 }
                 statusText = ""
                 touchModule(module.id)
-                Llm.generate(pairs, prompt, system) { piece ->
-                    acc.append(piece)
-                    if (stream) setReply(replyId, acc.toString())
+                var effectivePrompt = prompt
+                if (directUrl != null && tools != null) {
+                    statusText = "File download ho rahi hai…"
+                    val res = withContext(Dispatchers.IO) { tools.downloadNow(directUrl) }
+                    statusText = ""
+                    effectivePrompt = prompt + if (res.startsWith("Error:")) {
+                        "\n\n(App ne download try kiya par fail hua. $res Ye wajah user ko batao. Koi tool call mat karo.)"
+                    } else {
+                        "\n\n(App ne ye download already kar diya. $res Ab user ko chhote me confirm karo. Koi tool call mat karo.)"
+                    }
                 }
-                setReply(replyId, acc.toString().ifBlank { "(Model ne khaali jawab diya.)" })
+                val toolList = if (directUrl != null) emptyList<com.google.ai.edge.litertlm.ToolProvider>() else (tools?.providers() ?: emptyList())
+                Llm.generate(pairs, effectivePrompt, system, toolList) { piece ->
+                    acc.append(piece)
+                    if (stream) setReply(replyId, shown())
+                }
+                setReply(replyId, shown().ifBlank { "(Model ne khaali jawab diya.)" })
+                if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {
-                if (acc.isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, acc.toString())
+                if (combined().isBlank()) messages.removeAll { it.id == replyId } else setReply(replyId, shown())
             } catch (t: Throwable) {
                 if (resumeId != null && base.isNotBlank()) {
-                    setReply(replyId, acc.toString())
+                    setReply(replyId, shown())
                     toast("Continue nahi ho paya: " + (t.message ?: t.javaClass.simpleName))
                 } else {
                     setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
                 }
             } finally {
+                if (trackEv) {
+                    ev.finishAll()
+                    setExtra(replyId, ev.toJson())
+                }
+                // The time shown under a reply is when it was finished, not when it started.
+                if (resumeId == null) setTime(replyId, nowMs())
                 statusText = ""
                 generating = false
                 persistChat()
@@ -485,7 +593,7 @@ private fun DeshboardApp() {
     }
     fun sendMessage() {
         if (generating) return
-        val clean = draft.trim()
+        val clean = draft.trim().replace(Regex("^(https?)://", RegexOption.IGNORE_CASE)) { it.value.lowercase() }
         if (clean.isEmpty() && attachText == null) return
         if (activeModule() == null) {
             dialog = Dlg.Info(
@@ -548,6 +656,28 @@ private fun DeshboardApp() {
             store.savePrompts(savedPrompts.toList())
         }
         toast("Prompt save ho gaya")
+    }
+
+    fun startDownload(msgId: String, item: DownloadItem) {
+        val cur = dlStates[item.url]
+        if (cur != null && cur.error.isEmpty()) return
+        dlStates[item.url] = DlState()
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    Downloader.save(appCtx, item.url) { done, total -> dlStates[item.url] = DlState(done, total) }
+                }
+                val i = messages.indexOfLast { it.id == msgId }
+                if (i >= 0) messages[i] = messages[i].copy(extra = Evidence.markSaved(messages[i].extra, item.url, saved.saved))
+                dlStates.remove(item.url)
+                persistChat()
+                toast("Download ho gaya: ${saved.name}")
+            } catch (e: CancellationException) {
+                dlStates.remove(item.url)
+            } catch (t: Throwable) {
+                dlStates[item.url] = DlState(error = (t as? ToolError)?.message ?: t.message ?: "Download fail hua")
+            }
+        }
     }
 
     fun importModule(uri: Uri) {
@@ -756,7 +886,8 @@ private fun DeshboardApp() {
                         onShare = ::shareChat,
                         onSavePrompt = ::savePromptFromDraft,
                         onDeleteChat = { dialog = Dlg.DeleteChat(currentChatId) },
-                        onToast = ::toast
+                        onToast = ::toast,
+                        webActions = WebActions(::openUrl, ::startDownload, dlStates)
                     )
                     Page.History -> HistoryScreen(
                         chats = chats,
@@ -822,7 +953,11 @@ private fun DeshboardApp() {
                         onImported = { tab(Page.Modules) },
                         onClearHistory = { dialog = Dlg.ClearHistory },
                         onTab = { tab(it) },
-                        onAbout = { dialog = Dlg.About }
+                        onAbout = { dialog = Dlg.About },
+                        webOn = webOn,
+                        onWebOn = { webOn = it; store.putBool("web", it) },
+                        keyHint = if (tavilyKey.isBlank()) "Not set" else if (tavilyKey.length > 8) "…" + tavilyKey.takeLast(4) else "Set",
+                        onKey = { dialog = Dlg.TavilyKey }
                     )
                 }
             }
@@ -907,7 +1042,64 @@ private fun DeshboardApp() {
                         title = "Deshboard AI",
                         onDismiss = { dialog = null },
                         confirm = { TextButton(onClick = { dialog = null }) { Text("OK", color = Dsh.orange) } }
-                    ) { Text("Private, on-device AI dashboard. Chats aur models sirf is phone mein rehte hain, internet permission hi nahi li gayi.\n\nVersion $version") }
+                    ) { Text("Private, on-device AI dashboard. Chats aur models is phone mein rehte hain. Internet sirf web tools (search, page padhna, images, downloads) ke liye hai, aur tabhi jab tum Tavily key daalo. Tab tumhari search query Tavily ko jaati hai, aur site ke logos Google ki favicon service se aate hain. Key hataane par app poori tarah offline chalti hai.\n\nVersion $version") }
+                }
+                Dlg.TavilyKey -> {
+                    var input by remember { mutableStateOf(tavilyKey) }
+                    var show by remember { mutableStateOf(false) }
+                    var result by remember { mutableStateOf("") }
+                    var testing by remember { mutableStateOf(false) }
+                    DshDialog(
+                        title = "Tavily API key",
+                        onDismiss = { dialog = null },
+                        confirm = {
+                            TextButton(onClick = {
+                                tavilyKey = input.trim()
+                                store.putTavilyKey(input)
+                                dialog = null
+                                toast(if (input.isBlank()) "Key hata di gayi" else "Key save ho gayi")
+                            }) { Text("Save", color = Dsh.orange) }
+                        },
+                        dismiss = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Dsh.secondary) } }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("tavily.com par free key banao (mahine ke 1000 credits). Key sirf is phone me rehti hai aur sirf Tavily ko bheji jaati hai.", fontSize = 13.sp, lineHeight = 18.sp)
+                            OutlinedTextField(
+                                value = input,
+                                onValueChange = { input = it.trim().take(120); result = "" },
+                                singleLine = true,
+                                placeholder = { Text("tvly-…", color = Dsh.hint) },
+                                visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Dsh.text, unfocusedTextColor = Dsh.text,
+                                    cursorColor = Dsh.orange, focusedBorderColor = Dsh.orange, unfocusedBorderColor = Dsh.border
+                                )
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    enabled = !testing && input.isNotBlank(),
+                                    onClick = {
+                                        testing = true
+                                        result = ""
+                                        val k = input
+                                        scope.launch {
+                                            result = try {
+                                                "✅ " + withContext(Dispatchers.IO) { Tavily(k).usage() }
+                                            } catch (e: ToolError) {
+                                                "❌ " + (e.message ?: "Key check fail hua")
+                                            } catch (e: Exception) {
+                                                "❌ " + (e.message ?: e.javaClass.simpleName)
+                                            }
+                                            testing = false
+                                        }
+                                    }
+                                ) { Text(if (testing) "Check ho raha hai…" else "Test key", color = Dsh.orange) }
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { show = !show }) { Text(if (show) "Chhupao" else "Dikhao", color = Dsh.secondary) }
+                            }
+                            if (result.isNotEmpty()) Text(result, fontSize = 13.sp, lineHeight = 18.sp)
+                        }
+                    }
                 }
                 Dlg.EditName -> {
                     var value by remember { mutableStateOf(userName) }
@@ -1072,7 +1264,7 @@ private fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(Dsh.green))
                     Spacer(Modifier.width(6.dp))
-                    Text("Offline · Local AI", color = Dsh.hint, fontSize = 13.sp)
+                    Text("On-device AI · Private", color = Dsh.hint, fontSize = 13.sp)
                 }
             }
             IconButtonDsh(Icons.Filled.Search, "Search", onSearch, 42)
@@ -1199,7 +1391,8 @@ private fun ChatScreen(
     onShare: () -> Unit,
     onSavePrompt: () -> Unit,
     onDeleteChat: () -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    webActions: WebActions
 ) {
     val listState = rememberLazyListState()
     val uiScope = rememberCoroutineScope()
@@ -1210,6 +1403,7 @@ private fun ChatScreen(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var sendTick by remember { mutableStateOf(0) }
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var menuOpen by remember { mutableStateOf(false) }
     val shown = if (searchOpen && query.isNotBlank()) messages.filter { it.text.contains(query, ignoreCase = true) } else messages
     val lastAssistantId = messages.lastOrNull { !it.fromUser }?.id
@@ -1274,7 +1468,7 @@ private fun ChatScreen(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!imeOpen) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(48.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -1302,7 +1496,7 @@ private fun ChatScreen(
                     Text("Naya chat shuru karo", color = Dsh.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Neeche message likho. Jawab isi phone par banta hai, internet ki zarurat nahi.",
+                        "Neeche message likho. Jawab isi phone par banta hai; web search on ho to zarurat par internet bhi use hota hai.",
                         color = Dsh.hint, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center
                     )
                 }
@@ -1320,6 +1514,7 @@ private fun ChatScreen(
                     items(shown.asReversed(), key = { it.id }) { message ->
                         MessageItem(
                             message = message,
+                            actions = webActions,
                             generating = generating,
                             isLastAssistant = message.id == lastAssistantId,
                             menuOpen = menuFor == message.id,
@@ -1341,13 +1536,13 @@ private fun ChatScreen(
             }
             if (showJump) {
                 Box(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
-                        .size(42.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(Dsh.white)
+                    Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp, end = 14.dp)
+                        .size(36.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Dsh.white.copy(alpha = 0.88f))
                         .border(1.dp, Dsh.border, CircleShape)
                         .clickable { uiScope.launch { listState.animateScrollToItem(0) } },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.KeyboardArrowDown, "Latest message", tint = Dsh.text, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Filled.KeyboardArrowDown, "Latest message", tint = Dsh.text, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -1746,7 +1941,11 @@ private fun SettingsScreen(
     onImported: () -> Unit,
     onClearHistory: () -> Unit,
     onTab: (Page) -> Unit,
-    onAbout: () -> Unit
+    onAbout: () -> Unit,
+    webOn: Boolean,
+    onWebOn: (Boolean) -> Unit,
+    keyHint: String,
+    onKey: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1781,6 +1980,11 @@ private fun SettingsScreen(
                 SettingToggle(Icons.Outlined.ChatBubbleOutline, "Hinglish replies", hinglish, onHinglish)
                 SettingToggle(Icons.Filled.Bolt, "Streaming animation", streaming, onStreaming)
                 SettingRow(Icons.Outlined.TextFields, "Message font size", fontSizeName, onFontSize)
+            }
+            SectionLabel("Web (internet tools)")
+            SettingsGroup {
+                SettingToggle(Icons.Outlined.Language, "Web search & read", webOn, onWebOn)
+                SettingRow(Icons.Filled.Key, "Tavily API key", keyHint, onKey)
             }
             SectionLabel("Storage")
             SettingsGroup {
@@ -1850,6 +2054,17 @@ private fun DrawerSheet(
         Divider(color = Dsh.divider, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         DrawerItem(Icons.Filled.HelpOutline, "Help & About") { onSelect("help & about") }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** Quiet icon-only action under an answer (like ChatGPT / Claude): no border, no label. */
+@Composable
+private fun IconAction(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, description, tint = Dsh.hint, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -2052,6 +2267,25 @@ private fun IconButtonDsh(
 @Composable
 private fun MessageItem(
     message: Msg,
+    actions: WebActions,
+    generating: Boolean,
+    isLastAssistant: Boolean,
+    menuOpen: Boolean,
+    onLongPress: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
+    onRegenerate: () -> Unit,
+    onContinue: () -> Unit
+) {
+    CompositionLocalProvider(LocalWebActions provides actions) {
+        MessageItemBody(message, generating, isLastAssistant, menuOpen, onLongPress, onDismissMenu, onCopy, onEdit, onRegenerate, onContinue)
+    }
+}
+
+@Composable
+private fun MessageItemBody(
+    message: Msg,
     generating: Boolean,
     isLastAssistant: Boolean,
     menuOpen: Boolean,
@@ -2087,52 +2321,71 @@ private fun MessageItem(
                 }
             }
             Spacer(Modifier.height(5.dp))
-            Text("${fmtTime(message.time)}  ✓✓", color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
+            Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(end = 48.dp))
         }
     } else {
-        val pending = message.text.isEmpty() && generating && isLastAssistant
+        val ev = remember(message.extra) { Evidence.parse(message.extra) }
+        val running = generating && isLastAssistant
+        val pending = message.text.isEmpty() && running
         val canContinue = isLastAssistant && !generating && !message.text.startsWith("⚠️")
+        val panelRunning = running && (message.text.isEmpty() || ev.steps.any { !it.done })
         Column(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(painterResource(R.drawable.logo_sparkle), null, Modifier.size(38.dp))
-                Box(Modifier.weight(1f, fill = false)) {
-                    TextBubble(message.text, false, Modifier.widthIn(max = 320.dp).then(if (pending) Modifier else hold), pending)
-                    DropdownMenu(expanded = menuOpen && !pending, onDismissRequest = onDismissMenu, containerColor = Dsh.card) {
-                        DropdownMenuItem(
-                            text = { Text("Copy", color = Dsh.text) },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
-                            onClick = { onDismissMenu(); onCopy() }
-                        )
-                        if (isLastAssistant && !generating) {
-                            DropdownMenuItem(
-                                text = { Text("Dubara banao", color = Dsh.text) },
-                                leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
-                                onClick = { onDismissMenu(); onRegenerate() }
-                            )
-                        }
-                        if (canContinue) {
-                            DropdownMenuItem(
-                                text = { Text("Aage likho (Continue)", color = Dsh.text) },
-                                leadingIcon = { Icon(Icons.Filled.PlayArrow, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
-                                onClick = { onDismissMenu(); onContinue() }
-                            )
-                        }
-                    }
-                }
-            }
-            Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp, modifier = Modifier.padding(start = 49.dp, top = 5.dp))
-            if (!pending && message.text.isNotEmpty()) {
-                Row(
-                    Modifier.padding(start = 48.dp, top = 12.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SmallAction(Icons.Outlined.ContentCopy, "Copy") { onCopy() }
+            ActivityPanel(message.id, ev, panelRunning)
+            Box(Modifier.fillMaxWidth()) {
+                AssistantText(message.text, pending && ev.steps.isEmpty(), if (pending) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().then(hold))
+                DropdownMenu(expanded = menuOpen && !pending, onDismissRequest = onDismissMenu, containerColor = Dsh.card) {
+                    DropdownMenuItem(
+                        text = { Text("Copy", color = Dsh.text) },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                        onClick = { onDismissMenu(); onCopy() }
+                    )
                     if (isLastAssistant && !generating) {
-                        SmallAction(Icons.Filled.Refresh, "Regenerate") { onRegenerate() }
-                        if (canContinue) SmallAction(Icons.Filled.PlayArrow, "Continue") { onContinue() }
+                        DropdownMenuItem(
+                            text = { Text("Dubara banao", color = Dsh.text) },
+                            leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                            onClick = { onDismissMenu(); onRegenerate() }
+                        )
+                    }
+                    if (canContinue) {
+                        DropdownMenuItem(
+                            text = { Text("Aage likho (Continue)", color = Dsh.text) },
+                            leadingIcon = { Icon(Icons.Filled.PlayArrow, null, tint = Dsh.text, modifier = Modifier.size(20.dp)) },
+                            onClick = { onDismissMenu(); onContinue() }
+                        )
                     }
                 }
             }
+            ImageGallery(ev.images)
+            DownloadCards(message.id, ev.downloads)
+            if (!running) SourcesPill(ev.sources)
+            if (!pending && message.text.isNotEmpty()) {
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconAction(Icons.Outlined.ContentCopy, "Copy") { onCopy() }
+                    if (isLastAssistant && !generating) {
+                        IconAction(Icons.Filled.Refresh, "Dubara banao") { onRegenerate() }
+                        if (canContinue) IconAction(Icons.Filled.PlayArrow, "Aage likho") { onContinue() }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(fmtTime(message.time), color = Dsh.hint, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Assistant text sits directly on the page (no bubble), like the Claude app. */
+@Composable
+private fun AssistantText(text: String, pending: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier.padding(vertical = 2.dp)) {
+        if (pending) {
+            val transition = rememberInfiniteTransition(label = "typing")
+            val alpha by transition.animateFloat(
+                initialValue = 0.35f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "typing-alpha"
+            )
+            Text("Soch raha hai…", color = Dsh.hint.copy(alpha = alpha), fontSize = (17 * Dsh.fontScale).sp, lineHeight = (24 * Dsh.fontScale).sp)
+        } else if (text.isNotEmpty()) {
+            MarkdownText(text)
         }
     }
 }
@@ -2239,6 +2492,17 @@ private fun AnnotatedString.Builder.md(s: String, codeBg: Color) {
                 continue
             }
         }
+        if (c == '[') {
+            val e = s.indexOf(']', i + 1)
+            if (e in (i + 2)..(i + 3) && s.substring(i + 1, e).all { it.isDigit() }) {
+                flush()
+                withStyle(SpanStyle(color = Dsh.accentText, fontWeight = FontWeight.Bold, fontSize = 12.sp, baselineShift = BaselineShift.Superscript)) {
+                    append(s.substring(i, e + 1))
+                }
+                i = e + 1
+                continue
+            }
+        }
         plain.append(c)
         i++
     }
@@ -2272,14 +2536,17 @@ private fun MarkdownText(text: String) {
                         color = Dsh.text, fontSize = size.sp, lineHeight = (size * 1.41f).sp, modifier = Modifier.weight(1f)
                     )
                 }
-                is MdBlock.Code -> Column(
+                is MdBlock.Code -> {
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+                Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(codeBg)
                         .border(1.dp, Dsh.divider, RoundedCornerShape(10.dp))
                 ) {
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(b.lang.ifBlank { "code" }, color = Dsh.hint, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(b.code)) }) {
-                            Text("Copy code", color = Dsh.accentText, fontSize = 12.sp)
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(b.code)); copied = true }) {
+                            Text(if (copied) "Copied ✓" else "Copy code", color = Dsh.accentText, fontSize = 12.sp)
                         }
                     }
                     Text(
@@ -2287,6 +2554,7 @@ private fun MarkdownText(text: String) {
                         lineHeight = (19 * Dsh.fontScale).sp,
                         modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                     )
+                }
                 }
             }
         }
