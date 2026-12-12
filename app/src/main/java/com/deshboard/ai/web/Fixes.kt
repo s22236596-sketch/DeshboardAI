@@ -70,10 +70,10 @@ object Fresh {
     private val NEWS = words("news|khabar|khabrein|headlines?|breaking|samachar")
     private val SPORT = words("score|scores|match|cricket|ipl|football")
     private val WEATHER = words("weather|mausam|temperature|temprature")
-    private val PRICE = words("price|rate|rates|bhav|bhaav|kimat|keemat|exchange|stock|share|sensex|nifty|bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|petrol|diesel|dollar|usd")
+    private val PRICE = words("price|rate|rates|bhav|bhaav|kimat|keemat|exchange|stock|share|sensex|nifty|bitcoin|btc|ethereum|eth|crypto|gold|sona|sone|chandi|chaandi|silver|petrol|diesel|dollar|usd")
     private val TODAY = words("aaj|today|abhi|right now|this moment")
     private val LATEST = words("latest|newest|naya|nayi|naye|current version|abhi ka|new models?")
-    private val FIN = words("bitcoin|btc|ethereum|eth|crypto|gold|sona|chandi|silver|dollar|usd|inr|euro|exchange rate|sensex|nifty|stock|share price")
+    private val FIN = words("bitcoin|btc|ethereum|eth|crypto|gold|sona|sone|chandi|chaandi|silver|dollar|usd|inr|euro|exchange rate|sensex|nifty|stock|share price")
 
     fun plan(query: String): Plan = when {
         NEWS.containsMatchIn(query) -> Plan("news", if (TODAY.containsMatchIn(query)) "day" else "week")
@@ -88,7 +88,8 @@ object Fresh {
     // ---- result cleaning (round-5: old dates, tag/topic pages, social posts and conflicting prices) ----
 
     private val MON = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-    private val MON_RE = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+    // Whole month words only: "22 market" is not 22 March and "5 jankari" is not 5 January.
+    private val MON_RE = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])"
     private val D_MON = Regex("\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s\\-/,]+$MON_RE\\.?(?:[\\s\\-/,]+(\\d{4}))?", RegexOption.IGNORE_CASE)
     private val MON_D = Regex("\\b$MON_RE\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b", RegexOption.IGNORE_CASE)
     private val ISO = Regex("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b")
@@ -134,6 +135,61 @@ object Fresh {
     )
 
     fun isFinance(query: String): Boolean = FIN.containsMatchIn(query)
+
+    private val INDIA_ITEM = words("gold|sona|sone|chandi|chaandi|silver|petrol|diesel")
+    private val INDIA_RATES = listOf(
+        "goodreturns.in", "livemint.com", "economictimes.indiatimes.com", "moneycontrol.com", "ndtv.com", "business-standard.com",
+        "hindustantimes.com", "timesofindia.indiatimes.com", "indiatoday.in", "bankbazaar.com"
+    )
+
+    /** Indian retail rates are searched only on sites that publish a dated daily table (round-6 R6-4: a July page was used). */
+    fun domainsFor(query: String): List<String> = if (INDIA_ITEM.containsMatchIn(query)) INDIA_RATES else emptyList()
+
+    /** The same article as /lite, /amp, ?amp or an m. host (round-6 R6-2 showed one article as two sources). */
+    fun canonical(url: String): String = Urls.key(url)
+        .substringAfter("://")
+        .replace(Regex("^(www|m|amp)\\."), "")
+        .replace(Regex("[?&](amp|outputtype=amp)(=[^&]*)?$"), "")
+        .replace(Regex("/(lite|amp)(?=/|$)"), "")
+
+    private val VIDEO = listOf("youtube.com", "youtu.be", "dailymotion.com")
+    fun isVideo(url: String): Boolean {
+        val h = Urls.host(url).lowercase()
+        return VIDEO.any { h == it || h.endsWith(".$it") }
+    }
+
+    private val SCORE = words("score|scores")
+    private val AMOUNT = Regex("(₹|\\bRs\\.?)\\s?\\d|\\d{1,3}(,\\d{2,3})+")
+
+    /** Words that mark the value lines of a page; empty for questions where the app need not open a page itself. */
+    fun valueKeys(query: String): List<String> {
+        val q = query.lowercase()
+        val keys = ArrayList<String>()
+        if (Regex("\\b(gold|sona|sone)\\b").containsMatchIn(q)) keys += listOf("gold", "carat", "karat", "24k", "22k", "सोना", "10 gram", "gram")
+        if (Regex("\\b(silver|chandi|chaandi)\\b").containsMatchIn(q)) keys += listOf("silver", "चांदी", "per kg", "1 kg", "kg")
+        if (Regex("\\b(petrol|diesel)\\b").containsMatchIn(q)) keys += listOf("petrol", "diesel", "litre")
+        if (Regex("\\b(score|scores)\\b").containsMatchIn(q)) keys += listOf("runs", "wicket", "overs", "won by", "need", "/")
+        return keys
+    }
+
+    /** Lines of a page that carry the asked value, so a snippet without numbers is not the end of the road (R5-13, R6-4). */
+    fun excerpt(text: String, query: String, max: Int = 700): String {
+        val keys = valueKeys(query)
+        if (keys.isEmpty()) return ""
+        val rate = !SCORE.containsMatchIn(query)
+        val out = StringBuilder()
+        for (line in text.split('\n').map { it.trim() }.distinct()) {
+            if (line.length !in 8..220 || line.none { it.isDigit() }) continue
+            val l = line.lowercase()
+            // For a rate only lines with a money amount count; table rows carry no keyword of their own.
+            if (rate) {
+                if (!AMOUNT.containsMatchIn(line) || (keys.none { it in l } && '|' !in line)) continue
+            } else if (keys.none { it in l }) continue
+            if (out.length + line.length > max) break
+            out.append(line).append('\n')
+        }
+        return out.toString().trim()
+    }
 
     /** Prices from many random sites disagree by thousands (round-5 R5-4). Money queries keep only well-known finance sites, at most 3. */
     fun prefer(hits: List<Tavily.Hit>, query: String): List<Tavily.Hit> {

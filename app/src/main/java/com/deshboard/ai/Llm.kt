@@ -125,7 +125,7 @@ object Llm {
                 initialMessages = initial,
                 tools = tools,
                 // Tool calls need exact URLs/queries, so be less "creative" when tools are on.
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = if (tools.isEmpty()) 0.8 else 0.5)
+                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = if (tools.isEmpty()) 0.8 else 0.3)
             )
             e.createConversation(config).use { conversation ->
                 try {

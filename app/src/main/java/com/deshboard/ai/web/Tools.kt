@@ -32,6 +32,8 @@ class WebTools(
 
     private val cache = HashMap<String, Pg>()
 
+    private val APPISH = Regex("\\b(apk|app|android)\\b", RegexOption.IGNORE_CASE)
+
     // ---------------------------------------------------------------- helpers
 
     private fun JSONObject.str(k: String): String {
@@ -128,11 +130,19 @@ class WebTools(
     private fun webSearch(a: JSONObject): String {
         val q = Query.normalize(a.str("query"))
         if (q.isBlank()) throw ToolError("Search ke liye query chahiye.")
+        liveData(q)?.let { return it }
         val plan = Fresh.plan(q)
         val live = plan.maxAgeHours != null
         val topic = if (!live && a.str("topic").equals("news", true)) "news" else plan.topic
         val range = if (live) null else a.str("time_range").lowercase().takeIf { it in setOf("day", "week", "month", "year") } ?: plan.range
+        val today = java.time.LocalDate.now()
+        val domains = if (live) Fresh.domainsFor(q) else emptyList()
         var r = step("search", "Searching: ${q.take(60)}") {
+            if (domains.isNotEmpty()) {
+                val dated = q + " " + today.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH))
+                val only = try { tavily().search(dated, topic, null, maxResults = 5, answer = true, maxAgeHours = plan.maxAgeHours, domains = domains) } catch (_: ToolError) { null }
+                if (only != null && only.hits.isNotEmpty()) return@step only
+            }
             try {
                 tavily().search(q, topic, range, maxResults = 5, answer = true, maxAgeHours = plan.maxAgeHours)
             } catch (e: ToolError) {
@@ -145,9 +155,10 @@ class WebTools(
             val more = try { tavily().search(q, topic, if (range == "day") "week" else null, maxResults = 5, answer = true) } catch (_: ToolError) { null }
             if (more != null) r = r.copy(answer = r.answer.ifBlank { more.answer }, hits = (r.hits + more.hits).distinctBy { Urls.key(it.url) }.take(5))
         }
-        val today = java.time.LocalDate.now()
         val stale = (live || plan.range == "day") && Fresh.allStale(r.hits, today)
-        r = r.copy(hits = Fresh.prefer(Fresh.clean(r.hits, plan, today), q))
+        var hits = r.hits.distinctBy { Fresh.canonical(it.url) }
+        if (live) hits.filter { !Fresh.isVideo(it.url) }.takeIf { it.isNotEmpty() }?.let { hits = it }
+        r = r.copy(hits = Fresh.prefer(Fresh.clean(hits, plan, today), q))
         if (r.hits.isEmpty()) return "Koi result nahi mila. Query badal kar try karo."
         val fresh = range != null || live
         return buildString {
@@ -160,14 +171,43 @@ class WebTools(
                 append('\n').append("URL: ").append(h.url)
                 append('\n').append(h.snippet.replace(Regex("\\s+"), " ").take(300))
             }
+            pageValue(r.hits, q)?.let { append(it) }
             if (fresh && r.hits.any { it.date.isBlank() }) {
                 append("\n\nNote: jin results par date nahi hai unki taazgi confirm nahi. Price/news batate waqt source ka naam aur date likho; date na ho to saaf bolo ki date confirm nahi.")
             }
             if (stale) append("\n\nDhyan do: in sab results par purani date hai. User ko saaf batao ki aaj ka taaza data nahi mila; purani value ko aaj ki mat bolo.")
-            if (live) append("\n\nYe badalne wali value hai: sabse bharosemand EK source ki value do, uska naam likho, alag sources ke number mat milao.")
+            if (live) append("\n\nYe badalne wali value hai: sabse bharosemand EK source ki value do, uska naam likho, alag sources ke number mat milao. Number aur tareekh sirf wahi likho jo upar ke text me saaf likhe hain.")
             append("\n\nLink likhna ho to upar ka URL bilkul waisa hi copy karo, khud koi URL mat banao.")
             append("\n\nJawab me sirf upar di gayi [n] numbering se cite karo, aur [n] wahi lagao jis source se wo baat li hai. Poori detail ke liye read_page(url) use karo.")
         }.also { onChange() }
+    }
+
+    /** Weather, crypto and currency come from live data APIs; anything they cannot answer goes to the normal search. */
+    private fun liveData(q: String): String? {
+        val ask = Live.detect(q) ?: return null
+        val i = evidence.begin("search", "Live data: ${q.take(60)}")
+        onChange()
+        val d = Live.fetch(ask, http)
+        evidence.end(i, failed = d == null)
+        onChange()
+        if (d == null) return null
+        val n = evidence.cite(d.url, d.title, d.text.replace('\n', ' '))
+        onChange()
+        return "[$n] ${d.text}\n\nYe abhi ka asli data hai. Isi ke numbers bilkul waise hi likho, source ka naam do, aur [$n] lagao. " +
+            "Koi aur search ya read_page ki zarurat nahi."
+    }
+
+    /** For rates and scores the app opens the best page itself instead of hoping the model calls read_page. */
+    private fun pageValue(hits: List<Tavily.Hit>, q: String): String? {
+        if (Fresh.valueKeys(q).isEmpty()) return null
+        for (h in hits.take(2)) {
+            val pg = try { step("read", "Reading ${hostOf(h.url)}", h.url) { load(h.url) } } catch (_: Exception) { continue }
+            val x = Fresh.excerpt(pg.pages.joinToString("\n"), q)
+            if (x.isEmpty()) continue
+            val n = evidence.cite(h.url, h.title, h.snippet)
+            return "\n\nSource [$n] ke page se seedhi lines:\n$x"
+        }
+        return null
     }
 
     private fun readPage(a: JSONObject): String {
@@ -179,7 +219,8 @@ class WebTools(
         return buildString {
             append("Content of source [").append(n).append("] from ").append(Urls.host(pg.url))
             if (pg.pages.size > 1) append(" (part ").append(p).append("/").append(pg.pages.size).append(")")
-            append(" (do not repeat this line in the answer):\n\n")
+            append(" (do not repeat this line in the answer; state only facts written below, copy numbers and ranks exactly, ")
+            append("add nothing from memory and do not repeat a point):\n\n")
             append(pg.pages[p - 1])
             if (p < pg.pages.size) append("\n\n(Aur padhna ho to read_page(url, page=${p + 1}) ya find_in_page(url, text) use karo.)")
         }
@@ -247,7 +288,12 @@ class WebTools(
                 val url = Urls.clean(t) ?: throw ToolError("URL samajh nahi aaya.")
                 load(url).data?.files?.take(8)?.forEach { found.add(it.url to it.text) }
             } else {
-                val r = tavily().search("$t download", maxResults = 6, answer = false)
+                val r = try {
+                    tavily().search("$t download", maxResults = 6, answer = false)
+                } catch (e: ToolError) {
+                    if (!APPISH.containsMatchIn(t)) throw e
+                    Tavily.SearchResult("", emptyList(), emptyList())
+                }
                 r.hits.filter { Readable.fileExt(it.url) != null }.forEach { found.add(it.url to it.title) }
                 for (h in r.hits.filter { Readable.fileExt(it.url) == null }.take(3)) {
                     if (found.size >= 8) break
@@ -261,7 +307,12 @@ class WebTools(
         val uniq = found.distinctBy { Urls.key(it.first) }.take(10)
         val probed = probeAll(uniq)
         // A direct link is what the user asked for, so it is never filtered by name; searched results are.
-        val items = (if (direct != null) probed else Pick.filter(probed, t)).take(7)
+        var items = (if (direct != null) probed else Pick.filter(probed, t)).take(7)
+        // No trustworthy APK from the web: F-Droid publishes official builds of open-source apps (round-6 R6-3).
+        if (direct == null && !looksLikeUrl(t) && APPISH.containsMatchIn(t) && items.none { it.ext == "apk" }) {
+            val abi = android.os.Build.SUPPORTED_ABIS?.firstOrNull() ?: "arm64-v8a"
+            FDroid.find(t, abi, http)?.let { items = listOf(it) + items }
+        }
         evidence.addDownloads(items)
         onChange()
         if (items.isEmpty()) {
@@ -316,6 +367,42 @@ class WebTools(
         "Error: ${e.message}"
     } catch (e: Exception) {
         "Error: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    private fun savedReply(url: String): String {
+        val item = step("download", "Downloading ${Urls.fileName(url).ifBlank { Urls.host(url) }.take(40)}", url) {
+            Downloader.save(ctx ?: throw ToolError("Download abhi available nahi hai."), url, http)
+        }
+        evidence.putDownload(item)
+        onChange()
+        val install = if (item.ext.equals("apk", true)) "\nInstall karne ke liye file par tap karo." else ""
+        return "✅ Download ho gayi: ${item.name} (${mb(item.size)})\nJagah: ${item.saved}$install"
+    }
+
+    /** A plain "download this link" is done and reported by the app itself, without the model. Never throws. */
+    fun downloadReply(url: String): String = try {
+        savedReply(url)
+    } catch (e: Exception) {
+        "Download nahi ho paya: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    /**
+     * "Download it" when no card was shown: find the file again. It is saved only when there is exactly one candidate;
+     * with several the user picks a card. Never throws.
+     */
+    fun lookUpReply(topic: String): String = try {
+        findDownloads(JSONObject().put("query", topic))
+        val found = Evidence.parse(evidence.toJson()).downloads
+        when {
+            found.isEmpty() -> "\"$topic\" ki koi bharosemand seedhi file link nahi mili, isliye kuch download nahi kiya. " +
+                "Official website, F-Droid ya Play Store se lo." +
+                (FDroid.known(Pick.tokens(topic))?.let { "\n${it.first} ka official F-Droid page: ${it.second}" } ?: "")
+            found.size == 1 && found[0].saved.isBlank() -> savedReply(found[0].url)
+            found.size == 1 -> "✅ Download ho gayi: ${found[0].name}\nJagah: ${found[0].saved}"
+            else -> "${found.size} files mili hain (neeche cards). Jo chahiye uske card par Download dabao."
+        }
+    } catch (e: Exception) {
+        "Download nahi ho paya: ${e.message ?: e.javaClass.simpleName}"
     }
 
     private fun downloadFile(a: JSONObject): String {

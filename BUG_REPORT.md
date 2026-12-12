@@ -454,3 +454,40 @@ p404 ka jawab "search karke dekhta hoon" bolta hai par koi search nahi chalti. W
 
 ## Saransh
 PASS 4 (R5-1, R5-2, R5-6, R5-10) | FAIL 3 HIGH (R6-1 BTC, R6-2 mausam, R6-3 download follow-up) | 3 MEDIUM (R6-4 gold, R6-5 faltu shuru vakya, R6-6 Wikipedia fact) | 1 LOW. Sabse bada masla: **live-data sawalon (price/mausam/sona) me search results purane ya galat page par aate hain** aur model ke paas koi code-level fallback (read_page chain) nahi hai.
+
+---
+
+# Round 7 - Round 6 ke fixes (v0.4.4, 2026-12-12 ~19:40-20:30 IST)
+
+Audit: code padh kar + unit tests + asli network test (Termux se). **Phone par app ke andar abhi test NAHI hua.**
+
+## Fixed
+- **R6-1 Bitcoin galat:** crypto price ab CoinGecko live API se (`web/Live.kt`). Test me $47,981, data time ke saath.
+- **R6-2 Mausam:** Open-Meteo live API (aaj/kal/parso). Lite/AMP duplicate sources hataye.
+- **Dollar/rupaye:** ExchangeRate-API (rate din me ek baar update hota hai).
+- **R6-3 Download follow-up:** card na ho to app pichle sawal se file khud dhoondhta hai; ek hi file ho to save karta hai, warna cards. Model se poochha hi nahi jata. APK na mile to F-Droid fallback (arm64 build chunta hai).
+- **R6-4 Sona:** asli wajah - code "sona" pehchanta tha, "sone" nahi. Ab dono; sirf dated rate sites; page se aaj ki rate lines model ko di jati hain.
+- **R6-5 Faltu shuru vakya:** wajah system prompt ka example "main kar sakta hoon" tha - hataya, aur `web/Polish.kt` bacha hua opener kaat deta hai (sirf web-tool wale jawab).
+- **R6-6 Wikipedia fact:** read_page instruction sakht + temperature 0.5 -> 0.3. Model limit hai, pakka fix nahi.
+- **R6-7 Jhoothe vaade:** "read kar raha hoon / thoda time do" final jawab se hat jate hain.
+
+## Audit me mile naye bugs (fixed)
+- **A1** "ab WhatsApp download karo" pichla (dusri app ka) card download kar deta tha. HIGH.
+- **A2** Date regex "22 market" ko 22 March, "5 jankari" ko 5 Jan samajhta tha - taaze pages hat sakte the. MEDIUM.
+
+## Naye network calls
+api.open-meteo.com, geocoding-api.open-meteo.com, api.coingecko.com, open.er-api.com, f-droid.org, search.f-droid.org (sab bina key; sirf shehar/coin/currency/app naam jata hai).
+
+## Phone par test karna baaki
+1. "Delhi ka aaj aur kal ka mausam" 2. "Bitcoin ka aaj ka price" 3. "Delhi me aaj sone ka bhav"
+4. "VLC apk download link do" phir "haan ab isko download karo" 5. "https://en.wikipedia.org/wiki/India padho, 5 points"
+- f-droid.org kabhi bahut slow hota hai (test me timeout bhi aaya); retry lagaya hai.
+
+---
+
+# Round 8 - v0.4.5 (code fix only, phone test NAHI hua: adb band)
+- Model "internet search nahi kar sakta" bole to app khud search karke dobara jawab banata hai.
+- Khaali/adhuri download ab save nahi hoti.
+- "is image ko download karo <link>" app khud karta hai.
+- "I cannot directly download" bhi pakda jata hai.
+- OPEN: chat se nayi file banakar save karne ka tool app me nahi hai.

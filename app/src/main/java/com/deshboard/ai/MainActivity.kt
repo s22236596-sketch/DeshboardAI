@@ -145,6 +145,7 @@ import com.deshboard.ai.web.Urls
 import com.deshboard.ai.web.Tavily
 import com.deshboard.ai.web.ToolError
 import com.deshboard.ai.web.Links
+import com.deshboard.ai.web.Polish
 import com.deshboard.ai.web.WebTools
 import com.deshboard.ai.web.Title
 
@@ -226,7 +227,8 @@ private fun systemPrompt(hinglish: Boolean): String =
     if (hinglish) {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
             "Reply in Hinglish (Hindi written in Roman script mixed with simple English). Be clear, friendly and concise. " +
-            "Stay in Hinglish even when you refuse or apologise (never switch to full English), and speak of yourself as a man (\"main kar sakta hoon\")." + HONESTY
+            "Stay in Hinglish even when you refuse or apologise (never switch to full English). Use masculine verb forms for yourself. " +
+            "Start with the answer itself, never with a sentence about what you can do or are about to do." + HONESTY
     } else {
         "You are Deshboard AI, a private assistant running fully on the user's phone. " +
             "Reply in the same language the user writes in. Be clear, friendly and concise." + HONESTY
@@ -252,6 +254,7 @@ private fun webPrompt(): String {
         "- If the user only wants links, or says not to download, write the links as plain URLs in the answer (name + URL); cards are only a bonus.\n" +
         "- If a tool Error says there is no internet / DNS failure, tell the user their phone has no internet connection right now.\n" +
         "- To offer downloads call find_downloads. Call download_file ONLY when the user clearly asks you to download. If the user says not to download, never call it.\n" +
+        "- Never announce a tool call or ask the user to wait: nothing runs after your reply ends. Call the tool first, then answer.\n" +
         "- Never write tool names or things like [search_images] in the answer, and do not say \"I searched\"; just give the answer.\n" +
         "- Do not ask a question and answer in the same reply. If the request is vague, make a sensible assumption, answer, and offer one short follow-up.\n" +
         "- After search_images the pictures appear by themselves: do not describe them or say how many, at most one short line.\n" +
@@ -526,8 +529,14 @@ private fun DeshboardApp() {
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
         val directUrl = if (webOn && resumeId == null) (Gate.directFileUrl(prompt) ?: Gate.followUpDownload(prompt, lastCard)) else null
-        val trackEv = useTools || directUrl != null
-        val tools = if (useTools || directUrl != null) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
+        // "ab isko download karo" with no card to point at: find the file again from the earlier question (round-6 R6-3).
+        val lookUp = if (webOn && resumeId == null && directUrl == null && Gate.isFollowUpDownload(prompt)) {
+            Gate.downloadTopic(history.filter { it.fromUser }.map { it.text })
+        } else null
+        // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
+        val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
+        val trackEv = useTools || directUrl != null || lookUp != null
+        val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(prompt)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
         val webMissing = !useTools && resumeId == null && (!webOn || key.isBlank()) && Gate.needsWeb(prompt)
         val system = systemPrompt(hinglish) + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
@@ -540,6 +549,11 @@ private fun DeshboardApp() {
             fun combined(): String = if (base.isNotBlank()) Join.merge(base, acc.toString()) else acc.toString()
             fun shown(): String = if (useTools) Cite.clean(combined(), ev.sourceCount()) else combined()
             try {
+                if (appOnly && tools != null) {
+                    statusText = "File download ho rahi hai…"
+                    setReply(replyId, withContext(Dispatchers.IO) { if (directUrl != null) tools.downloadReply(directUrl) else tools.lookUpReply(lookUp!!) })
+                    return@launch
+                }
                 if (Llm.loadedId != module.id) {
                     statusText = "${module.name} load ho raha hai…"
                     Llm.load(appCtx, module, File(store.modulesDir, module.fileName))
@@ -562,12 +576,23 @@ private fun DeshboardApp() {
                     acc.append(piece)
                     if (stream) setReply(replyId, shown())
                 }
+                if (useTools && tools != null && !ev.ranTools() && Polish.webRefusal(acc.toString())) {
+                    statusText = "Internet par dhoondh raha hoon…"
+                    val found = withContext(Dispatchers.IO) { tools.runForTest("web_search", org.json.JSONObject().put("query", prompt)) }
+                    statusText = ""
+                    acc.setLength(0)
+                    Llm.generate(pairs, prompt + "\n\n(App ne internet search kar diya hai. Sirf in results se jawab do, koi tool call mat karo:\n" + found.take(3000) + ")", system, emptyList<com.google.ai.edge.litertlm.ToolProvider>()) { piece ->
+                        acc.append(piece)
+                        if (stream) setReply(replyId, shown())
+                    }
+                }
                 var answer = shown()
                 if (tools != null && ev.ranTools()) {
                     val said = pairs.map { it.second } + prompt
                     answer = Links.clean(answer, tools.knownUrls() + ev.urls() + said.flatMap { Links.find(it) + Links.bareDomains(it) })
                     if (answer.contains("(link confirm nahi hua)") && ev.sourceCount() > 0) answer += "\n\n(Asli links neeche Sources me hain.)"
                 }
+                if (useTools) answer = Polish.reply(answer)
                 setReply(replyId, answer.ifBlank { "(Model ne khaali jawab diya.)" })
                 if (base.isNotBlank() && combined() == base) toast("Aage likhne ko kuch naya nahi mila")
             } catch (e: CancellationException) {

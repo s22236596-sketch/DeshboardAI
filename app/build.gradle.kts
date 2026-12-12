@@ -11,8 +11,8 @@ android {
         applicationId = "com.deshboard.ai"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.4.3"
+        versionCode = 12
+        versionName = "0.4.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

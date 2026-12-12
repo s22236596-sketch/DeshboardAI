@@ -102,14 +102,49 @@ object Gate {
 
     private val REF = Regex("\\b(isko|ise|isse|usko|use|yeh|ye|wo|woh|it|this|that|pehla|pehli|first|wahi|same|haan|han|yes|ab|abhi|now)\\b", RegexOption.IGNORE_CASE)
 
+    /** Words that may surround "download" in a command which only points back at something said before. */
+    private val FILLER = (
+        "haan han yes ok okay ab abhi now isko ise isse usko use yeh ye wo woh vo it this that pehla pehli first wahi same isi usi " +
+            "file files apk pdf zip app link karo kar kr kro krdo kardo karde kijiye karke do de dena na naa to toh phir fir wala wali vala " +
+            "bhi hi the me mein for mera meri mere my phone ko se ek chahiye mujhe please pls plz can you yaar bhai sahi theek thik hai " +
+            "jaldi accha acha ji is isme folder downloads save lo le image photo pic video"
+        ).split(' ').toSet()
+
+    /** A short command made only of pointing words: "ab isko download karo", "download kar do ye file". No app or topic in it. */
+    fun isBareCommand(text: String, knownName: String = ""): Boolean {
+        val w = words(URL_IN_TEXT.replace(text, " "))
+        val known = knownName.lowercase()
+        return w.size <= 8 && w.all { it in FILLER || DL.containsMatchIn(it) || (it.length >= 3 && it in known) }
+    }
+
     /**
-     * "ab isko download karo" with no link of its own means the file card of the previous reply (round-5: the model refused with
-     * a made-up \"security\" reason). Only short messages that point back (isko / ye / ab) count, never \"WhatsApp download karo\".
+     * "ab isko download karo": points back at the previous reply. "ab WhatsApp download karo" is a new request and must
+     * never save the previous card (round-6 audit).
      */
-    fun followUpDownload(text: String, lastCardUrl: String?): String? {
-        if (lastCardUrl == null || URL_IN_TEXT.containsMatchIn(text)) return null
-        if (words(text).size > 8 || !REF.containsMatchIn(text)) return null
-        return if (allowDownload(text)) lastCardUrl else null
+    fun isFollowUpDownload(text: String, knownName: String = ""): Boolean =
+        !URL_IN_TEXT.containsMatchIn(text) && REF.containsMatchIn(text) && isBareCommand(text, knownName) && allowDownload(text)
+
+    fun followUpDownload(text: String, lastCardUrl: String?): String? =
+        if (lastCardUrl != null && isFollowUpDownload(text, lastCardUrl)) lastCardUrl else null
+
+    private val FILEISH = Regex("\\b(download|downlod|apk|pdf|zip|app|file|software|setup|installer)\\b", RegexOption.IGNORE_CASE)
+    private val APPISH = Regex("\\b(apk|app|android)\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * What "download it" means when no card was shown (round-6 R6-3): the newest earlier user message that asked about a
+     * file or app, reduced to a search query (or its own link).
+     */
+    fun downloadTopic(earlierUserMessages: List<String>): String? {
+        val m = earlierUserMessages.asReversed().filter { !isBareCommand(it) }.take(2).firstOrNull { FILEISH.containsMatchIn(it) } ?: return null
+        URL_IN_TEXT.find(m)?.let { return Urls.clean(it.value) }
+        val t = Pick.tokens(m)
+        if (t.isEmpty()) return null
+        val kind = when {
+            APPISH.containsMatchIn(m) -> " apk"
+            m.contains("pdf", ignoreCase = true) -> " pdf"
+            else -> ""
+        }
+        return t.joinToString(" ") + kind
     }
 
     private val NEEDS_WEB = Regex(

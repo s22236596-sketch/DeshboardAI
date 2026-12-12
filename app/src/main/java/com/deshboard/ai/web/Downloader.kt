@@ -76,6 +76,8 @@ object Downloader {
                     if (Thread.currentThread().isInterrupted) throw ToolError("Download rok diya gaya.")
                 }
                 out.flush()
+                if (written == 0L) throw ToolError("Server ne khaali file di, save nahi ki.")
+                if (meta.length > 0 && written < meta.length) throw ToolError("Download adhura reh gaya. Dobara try karo.")
             }
             val ext = name.substringAfterLast('.', "").lowercase()
             val shown: String
