@@ -267,6 +267,24 @@ object Links {
         return p.takeLast(n).joinToString(".")
     }
 
+    private val STORE_MD = Regex("""\[([^\]]{1,80})]\((https?://play\.google\.com/store/apps/details\?id=([A-Za-z0-9._]+)[^)\s]*)\)""", RegexOption.IGNORE_CASE)
+    private val STORE_URL = Regex("""https?://play\.google\.com/store/apps/details\?id=([A-Za-z0-9._]+)\S*""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Round 14: a model wrote PUBG Mobile with the app id of WeChat (com.tencent.mm). Play Store ids written from memory are
+     * never kept: only an id that a tool (or the user) really produced stays in the reply.
+     */
+    fun cleanStore(text: String, known: Collection<String>): String {
+        if (!text.contains("play.google.com", ignoreCase = true)) return text
+        val ids = known.flatMap { k -> STORE_URL.findAll(k).map { it.groupValues[1].lowercase() }.toList() }.toSet()
+        return text.split("```").mapIndexed { i, part ->
+            if (i % 2 == 1) part else {
+                val a = STORE_MD.replace(part) { m -> if (m.groupValues[3].lowercase() in ids) m.value else m.groupValues[1] + " (link confirm nahi hua)" }
+                STORE_URL.replace(a) { m -> if (m.groupValues[1].lowercase() in ids) m.value else "(link confirm nahi hua)" }
+            }
+        }.joinToString("```")
+    }
+
     fun clean(text: String, known: Collection<String>): String {
         if (!text.contains("://")) return text
         val real = known.mapNotNull { find(it).firstOrNull() }

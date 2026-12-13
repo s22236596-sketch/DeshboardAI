@@ -1,44 +1,30 @@
 # Deshboard AI
 
-Native Android UI prototype built with Kotlin and Jetpack Compose. The project reuses the six supplied reference screenshots in `design/mockups/` and extracted illustrations/color tokens in `design/assets_extracted/`.
+An Android chat app (Kotlin, Jetpack Compose) that runs a small language model on the phone itself, with optional web search. It talks Hinglish by default and the notes in this repo (`BUG_REPORT.md`, `PLAN_*.md`) are written in Hinglish too.
 
-## Screens
+## What it does (v0.6.x)
 
-- Home dashboard with desk illustration, new-chat card, feature cards, privacy card and bottom navigation.
-- Animated navigation drawer with profile, recent chats, modules, settings and help/about entries.
-- Chat with model/local status, user/assistant bubbles, copy/regenerate actions and keyboard-aware composer.
-- Modules list with All/Loaded/Not Loaded filters and demo load/unload/delete actions.
-- Module details with metadata and load/unload/delete/cancel actions.
-- Settings with default module, Hinglish/streaming switches, font size/theme controls, storage actions and About.
+- On-device chat with Gemma through LiteRT-LM. You import the `.litertlm` model files yourself; none are in this repo.
+- Saved chats, message copy / edit / regenerate / continue, Low / Medium / Max answer modes.
+- Optional web search and page reading through [Tavily](https://tavily.com). You paste your own key in Settings; it is stored in the app's private storage and is never part of the source.
+- Images in answers, source chips, download cards. Files are saved to `Downloads/DeshboardAI`, and a running download can be cancelled.
+- Searches on the Play Store, YouTube, GitHub and similar sites, and an in-app browser with a basic ad block.
+- Attachments: photo, video (a few frames), PDF, zip, docx / xlsx / pptx and text files. Photos and video need a vision-capable model such as Gemma.
+- The app answers some things in code instead of by the model: the clock, what it can do, alarms, and checks on links and sources.
+- It does not look for unofficial copies of episodes, movies, or cracked / mod files.
 
-## What is real now (v0.4.x)
+## Privacy
 
-On-device Gemma via LiteRT-LM (.litertlm), saved chats, Tavily web search / read page / images / download cards, direct file download into Downloads/DeshboardAI. See BUG_REPORT.md for tested bugs and fixes.
+With web search off, chats stay on the phone. With it on, the text of a question is sent to Tavily and pages are fetched from the internet.
 
-## Original prototype scope (historical)
+## Build
 
-This is a UI-first prototype. The Gemma/Phi/Llama entries demonstrate the supplied design only; no model runtime, real model import/download, persistent chat database, voice transcription or attachment picker is connected yet. Demo chat replies disclose that the on-device model runtime is not connected. Module load/delete state is in memory and resets when the app restarts.
+Built on an Android phone with Termux, no CI: `./build-termux.sh` runs `gradle :app:assembleDebug` and copies the APK to `/sdcard/Download`. It needs `openjdk-17`, `gradle` and `aapt2` from Termux and an Android SDK in `~/android-sdk` (`local.properties` is git-ignored). Unit tests: `gradle :app:testDebugUnitTest`.
 
-## Termux build (local, verified 2026-12-12)
+## State
 
-Built fully on the phone, no GitHub Actions needed:
+Unit tests pass on every round (see `BUG_REPORT.md`). UI changes are tested on a real phone in rounds; the newest round's checklist is at the end of that file.
 
-```sh
-./build-termux.sh      # runs gradle :app:assembleDebug, copies APK to /sdcard/Download
-```
+## License
 
-Output: `app/build/outputs/apk/debug/app-debug.apk` (about 19 MB, takes ~10 min on the phone).
-
-One-time setup already done on this phone: Termux `aapt2` + `openjdk-17` + `gradle` packages; SDK in `~/android-sdk`
-(`platforms/android-37.0` with an `android-37` symlink, `build-tools/36.0.0` with `aapt2` linked to Termux's aarch64 one,
-`licenses/` accepted); `android.aapt2FromMavenOverride=$PREFIX/bin/aapt2` in `~/.gradle/gradle.properties`.
-`local.properties` (sdk.dir) is git-ignored.
-
-## Smoke-test checklist
-
-1. Launch and verify Home layout, hero image, feature cards and bottom tabs.
-2. Open/close the drawer; verify slide/fade transition and destinations.
-3. Open Chat, send a message, verify latest-message scroll, keyboard resize, copy and regenerate feedback.
-4. In Modules, try each filter, open detail pages, and toggle demo load/unload/delete states.
-5. In Settings, toggle both switches, cycle default module/font size/theme and open storage/about actions.
-6. Compare device screenshots against original 1440×2560 PNGs; system bars, display density and fonts can affect exact pixel matching.
+No license file yet, so the usual default applies: all rights reserved by the owner.

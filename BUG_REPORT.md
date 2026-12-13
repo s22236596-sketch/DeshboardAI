@@ -595,3 +595,16 @@ Plan me tha par alag naam se bana: web/Sites.kt -> Commands.kt, web/Docs.kt -> D
 5. .gguf download par warning aati hai?
 6. "play store par X dhundo", "github.com kholo" -> Browser screen, ad block, "AI se poochho"
 7. Crash/stall file: Downloads/DeshboardAI/crash-*.txt, stall-*.txt naya aaya to batao
+
+## Round 14 (13 Dec) - chat se mile bugs (0.6.1, versionCode 22)
+Detail aur wajah: PLAN_v0.6.1.md. Code: web/Adult.kt, web/Rights.kt, web/Follow.kt (naye), Commands (dekho/check, sakte ho), Self (list + sawal), Links.cleanStore, Tavily adult filter, MainActivity wiring.
+Test (Termux): 130 unit tests pass, 5 skip (network), 0 fail; Round14Test.kt me chat ke asli jumle regression test hain. Build OK (build_061.log). Phone par abhi test nahi (adb offline).
+Test me ek galti mili aur theek hui: "PUBG dekho playstore pe" ka query "pubg dekho" ban raha tha ("dekho" hatana tha).
+
+### Phone par test karna baaki (0.6.1)
+1. "Playstore pe search kar sakte ho" -> "Haan, ... kar sakta hoon" (search nahi chalna chahiye)
+2. "PUBG dekho playstore pe" -> asli Play Store list (links ke ids tool wale), koi WeChat / galat id nahi
+3. "Naruto ka ek episode dwonlod karo" -> chhota jawab + JustWatch link, koi download / bare links nahi
+4. Koi bhi search ke baad "Ye kya hai" aur "jo link diye uski baat kya hai" -> pichle jawab ke baare me jawab, naya search nahi (status me "dhoondh raha hoon" nahi dikhna chahiye)
+5. "kya kar sakte ho" -> list me Play Store, browser, attachments, cancel
+6. Normal download ("vlc download karo", "python pdf download karo") ab bhi chalte hain

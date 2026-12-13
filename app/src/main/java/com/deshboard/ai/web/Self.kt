@@ -33,14 +33,17 @@ object Self {
     // ---------------------------------------------------------------- abilities
 
     const val CAN_LIST = "- Internet par search karna aur web page padhna (news, price, mausam, products, links)\n" +
+        "- Play Store, YouTube, GitHub, F-Droid, Amazon jaisi site par search karna (\"play store par VLC search karo\") aur site app ke browser me kholna\n" +
         "- Images dhoondhna aur chat me dikhana\n" +
-        "- Kisi app ya AI model ka download page dhoondhna, aur file phone ke Downloads/DeshboardAI me save karna\n" +
+        "- Kisi app ya AI model ka download page dhoondhna, file phone ke Downloads/DeshboardAI me save karna, aur chal rahe download ko cancel karna\n" +
+        "- Photo, video (kuch frames), PDF, zip, docx / xlsx / pptx aur text file attach karke unke baare me poochna (photo / video dekhne ke liye vision wala model, jaise Gemma, chahiye)\n" +
         "- Text ya code ki file banakar save karna (txt, md, html, css, js, py, kt, java, json, csv, xml, sh, cpp, c, sql)\n" +
         "- Calculation, abhi ka time / date batana, alarm lagana\n" +
         "- Code likhna, samjhana, sawalon ke jawab dena"
 
     const val CANNOT = "Ye nahi kar sakta: Termux ya phone ka control (commands khud chalana), purani file ya project edit karna, " +
-        "PDF / PNG / DOCX / APK / video jaisi file banana, call / SMS, app install ya settings badalna."
+        "PDF / PNG / DOCX / APK / video jaisi file banana, call / SMS, app install ya settings badalna. " +
+        "Copyrighted episode / movie ya cracked / mod / leaked file ki piracy wali download bhi nahi dunga (legal jagah batata hoon)."
 
     const val TERMUX_NOTE = "Termux ke liye main commands likh kar de sakta hoon, jo aap khud chalaoge. Agar chahiye ki AI khud Termux chalaye, " +
         "to uske liye alag tool (jaise MCP ya SSH) jodna padega, jo is app me abhi nahi hai."
@@ -55,8 +58,9 @@ object Self {
     /** Short truth for the model's system prompt, so even a free answer cannot promise what the app does not have. */
     const val PROMPT = " You are NOT connected to Termux, a shell, or the phone's files and settings. You cannot run commands, edit existing files, " +
         "create PDF, PNG, DOCX or APK files, call, text, install apps or change settings; never say or imply that you can or will 'execute' something. " +
-        "What you can do (only through the tools you are given): search the web and read pages, find and show pictures, find download pages and save " +
-        "files, save text or code files, calculate, tell the time, set alarms. If asked about your abilities, list only these."
+        "What you can do (only through the tools you are given): search the web and read pages, search sites like the Play Store, find and show pictures, " +
+        "find download pages and save files, save text or code files, read attached photos / videos / PDFs / zips (a vision model is needed for pictures), " +
+        "calculate, tell the time, set alarms. You never download pirated episodes, movies or cracked files. If asked about your abilities, list only these."
 
     private val YOU = Regex("\\b(tum|tu|aap|tumhe|tumko|tumhari|tumhare|aapki|aapke|you|your)\\b", I)
     private val WHAT = Regex(
@@ -83,6 +87,11 @@ object Self {
         return when {
             control(t) -> CONTROL_TEXT
             unsupported(t) -> NOT_SUPPORTED
+            Commands.capability(t) != null -> {
+                val site = Commands.capability(t)!!
+                "Haan, main ${site.label} par search kar sakta hoon. Bas naam bolo, jaise \"${site.label.lowercase()} par VLC search karo\": result yahin chat me link ke saath aayega. " +
+                    "\"${site.label} kholo\" bologe to site app ke browser me khulegi. Iske liye Web search On hona chahiye."
+            }
             whatCanYouDo(t) -> CAN_TEXT
             else -> null
         }

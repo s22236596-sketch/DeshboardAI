@@ -49,10 +49,10 @@ Sab phone par hi chalta hai; Max me model wahi hai, bas zyada sochta hai isliye 
 
 ## Kaam
 1. `web/Transfers.kt` + Downloader: cancel; download bar; card par X; "download cancel karo" chat command; Stop se bhi ruke
-2. `web/PlayStore.kt`, `web/Sites.kt`: Play Store search (bina key), site search, `web_search` me `site`
+2. `web/PlayStore.kt`, `web/Commands.kt` (plan me Sites.kt): Play Store search (bina key), site search, `web_search` me `site`
 3. `Browser.kt`: app ke andar browser, basic ad block, browser se download bhi cancel-able
 4. `web/Mode.kt` + `Llm.kt`: modes, thinking, vision
-5. `Attach.kt`, `web/Docs.kt`: camera/photo/video/pdf/zip/docx/text padhna
+5. `Attach.kt`, `web/DocText.kt` (plan me Docs.kt): camera/photo/video/pdf/zip/docx/text padhna
 6. `Composer.kt`: naya dashboard aur previews
 7. Unit tests, `./build-termux.sh`, commit, GitHub push
 

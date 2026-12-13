@@ -72,21 +72,23 @@ class Tavily(
                 val o = arr.optJSONObject(i) ?: continue
                 val url = o.optString("url")
                 if (url.isBlank()) continue
-                hits.add(Hit(o.optString("title").ifBlank { Urls.host(url) }, url, o.optString("content"), o.optDouble("score", 0.0), o.optString("published_date")))
+                val hit = Hit(o.optString("title").ifBlank { Urls.host(url) }, url, o.optString("content"), o.optDouble("score", 0.0), o.optString("published_date"))
+                if (Adult.hit(hit)) continue
+                hits.add(hit)
             }
         }
         val imgs = ArrayList<Img>()
         j.optJSONArray("images")?.let { arr -> parseImages(arr, imgs) }
-        return SearchResult(j.optString("answer", "").takeIf { it != "null" }.orEmpty(), hits, imgs)
+        return SearchResult(j.optString("answer", "").takeIf { it != "null" && !Adult.text(it) }.orEmpty(), hits, imgs)
     }
 
     private fun parseImages(arr: JSONArray, out: MutableList<Img>) {
         for (i in 0 until arr.length()) {
             when (val v = arr.opt(i)) {
-                is String -> if (v.startsWith("http")) out.add(Img(v, ""))
+                is String -> if (v.startsWith("http") && !Adult.text(v)) out.add(Img(v, ""))
                 is JSONObject -> {
                     val u = v.optString("url")
-                    if (u.startsWith("http")) out.add(Img(u, v.optString("description")))
+                    if (u.startsWith("http") && !Adult.text(u) && !Adult.text(v.optString("description"))) out.add(Img(u, v.optString("description")))
                 }
             }
         }
