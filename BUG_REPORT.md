@@ -580,3 +580,18 @@ Test: Round12Test 8/8, total 109 unit tests, fail 0, skip 0 (DSH_LIVE=1). Build 
 5. "regex match kaise karte hain" / "python me list sort kaise kare" -> search na chale (seedha jawab).
 6. "india ka pm kaun hai", "bitcoin price" -> search chale, live data sahi.
 7. Pichli list (0.5.2): image search se 3+ image, "Image ke saath batao", app switch karke wapas, stall-/crash- file ho to bhejo.
+
+## Round 13 (13 Dec) - attachments, mode, web toggle, browser, downloads cancel (0.6.0, versionCode 21)
+Code: Composer (Home + Chat), PlusSheet (camera/video/photos/files, Web on/off, Low/Medium/Max, Browser, Play Store, Downloads, Saved prompts), attach tray + SentAttachments + AttViewer, Atts.prompt + vision load, follow-up "isme kya hai" purani file par, DownloadBar + DownloadsSheet + cancel (card X, chat "download cancel karo", Stop button), DownloadManager live status (A2), .gguf warning (A3), Commands.site (play store / youtube / github.com search + open), BrowserScreen + AdBlock, FileProvider, Home text fix (C2).
+Build/test (Termux): ./build-termux.sh OK (build_054.log), unit tests 117 (5 skip network), 0 fail.
+Fix: Commands.site("github.com kholo") ab sahi domain pakadta hai.
+Plan me tha par alag naam se bana: web/Sites.kt -> Commands.kt, web/Docs.kt -> DocText.kt.
+
+### Phone par test karna baaki (0.6.0) - adb offline
+1. Home par composer + (+) sheet khulta hai? Web On/Off aur Low/Medium/Max chip badalte hain?
+2. Camera photo -> preview -> send -> "isme kya hai?" (Gemma vision, ~25s CPU) -> follow-up bina dobara attach kiye
+3. Video (frames), PDF (pehle 3 page), zip/docx/xlsx text, 5+ attachments ka "+N" grid
+4. Download: card X, DownloadBar, chat "download cancel karo", Stop button, 300MB+ file ka status
+5. .gguf download par warning aati hai?
+6. "play store par X dhundo", "github.com kholo" -> Browser screen, ad block, "AI se poochho"
+7. Crash/stall file: Downloads/DeshboardAI/crash-*.txt, stall-*.txt naya aaya to batao

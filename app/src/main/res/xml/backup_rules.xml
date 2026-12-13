@@ -4,4 +4,5 @@
     <exclude domain="sharedpref" path="secrets.xml" />
     <!-- Downloaded model files are huge and re-importable. -->
     <exclude domain="file" path="modules/" />
+    <exclude domain="file" path="attach/" />
 </full-backup-content>

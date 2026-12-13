@@ -164,6 +164,9 @@ class WebTools(
     private fun webSearch(a: JSONObject): String {
         val q = Query.normalize(a.str("query"))
         if (q.isBlank()) throw ToolError("Search ke liye query chahiye.")
+        val site = a.str("site").lowercase().removePrefix("https://").removePrefix("www.").substringBefore('/')
+        if (site.contains("play.google")) return playSearch(JSONObject().put("query", q))
+        if (site.contains('.')) return siteSearch(q, site)
         liveData(q)?.let { return it }
         val plan = Fresh.plan(q)
         val live = plan.maxAgeHours != null
@@ -214,6 +217,45 @@ class WebTools(
             append("\n\nLink likhna ho to upar ka URL bilkul waisa hi copy karo, khud koi URL mat banao.")
             append("\n\nJawab me sirf upar di gayi [n] numbering se cite karo, aur [n] wahi lagao jis source se wo baat li hai. Poori detail ke liye read_page(url) use karo.")
         }.also { onChange() }
+    }
+
+    /** Search inside one website only. */
+    private fun siteSearch(q: String, domain: String): String {
+        val r = step("search", "Searching $domain: ${q.take(50)}") {
+            tavily().search(q, maxResults = 6, answer = false, domains = listOf(domain))
+        }
+        if (r.hits.isEmpty()) return "$domain par \"$q\" ka koi result nahi mila."
+        return buildString {
+            append(domain).append(" par results:\n")
+            for (h in r.hits) {
+                val n = evidence.cite(h.url, h.title, h.snippet)
+                append("\n[").append(n).append("] ").append(h.title.take(100)).append("\nURL: ").append(h.url)
+                append('\n').append(h.snippet.replace(Regex("\\s+"), " ").take(250))
+            }
+        }.also { onChange() }
+    }
+
+    private fun playSearch(a: JSONObject): String {
+        val q = a.str("query")
+        val apps = step("search", "Play Store: ${q.take(50)}") { PlayStore.search(q, http) }
+        if (apps.isEmpty()) return "Play Store par \"$q\" ka koi app nahi mila. Search page: ${PlayStore.searchUrl(q)}"
+        apps.forEach { a1 -> evidence.cite(a1.url, a1.name, a1.dev) }
+        onChange()
+        return "Play Store par \"$q\" ke apps:\n" + apps.joinToString("\n") { PlayStore.line(it) }
+    }
+
+    /** The app's own reply for "play store par X" / "youtube par X": no model needed. Never throws. */
+    fun siteReply(ask: Commands.Ask): String {
+        val page = "[${ask.site.label} par \"${ask.query}\" kholo](${ask.site.searchUrl(ask.query)})"
+        return try {
+            when {
+                ask.site.key == "play" -> playSearch(JSONObject().put("query", ask.query)) + "\n\n" + page
+                key.isBlank() || ask.site.key == "google" -> "Ye raha search page:\n\n$page"
+                else -> siteSearch(ask.query, ask.site.domain.removePrefix("www.").removePrefix("m.").removePrefix("en.m.")) + "\n\n" + page
+            }
+        } catch (e: Exception) {
+            "Search nahi ho paya: ${e.message ?: e.javaClass.simpleName}\n\n$page"
+        }
     }
 
     /** Weather, crypto and currency come from live data APIs; anything they cannot answer goes to the normal search. */
@@ -448,7 +490,8 @@ class WebTools(
         }
         evidence.putDownload(item)
         onChange()
-        val install = if (item.ext.equals("apk", true)) "\nInstall karne ke liye file par tap karo." else ""
+        val install = (if (item.ext.equals("apk", true)) "\nInstall karne ke liye file par tap karo." else "") +
+            (if (item.ext.equals("gguf", true)) "\nDhyan: ye .gguf file hai, ye app sirf .litertlm models chalata hai." else "")
         if (item.saved.startsWith(Downloader.RUNNING)) return "${item.saved}\nSize: ${mb(item.size)}. Badi file hai, progress notification me dekho.$install"
         return "✅ Download ho gayi: ${item.name} (${mb(item.size)})\nJagah: ${item.saved}$install"
     }
@@ -496,7 +539,7 @@ class WebTools(
         evidence.putDownload(item)
         onChange()
         if (item.saved.startsWith(Downloader.RUNNING)) return "Badi file hai, download shuru ho gaya (abhi poora nahi hua): ${item.name}. ${item.saved}. Progress notification me hai."
-        return "File save ho gayi: ${item.name} (${mb(item.size)}). Location: ${item.saved}. User ko bata do."
+        return "File save ho gayi: ${item.name} (${mb(item.size)}). Location: ${item.saved}. User ko bata do." + (if (item.ext.equals("gguf", true)) " Dhyan: ye .gguf file hai, ye app sirf .litertlm models chalata hai, ye ise nahi chala payega." else "")
     }
 
     private fun calculate(a: JSONObject): String {
@@ -554,8 +597,11 @@ class WebTools(
                 listOf(
                     Triple("query", "string", "Short search query"),
                     Triple("topic", "string", "Optional: 'news' for news, otherwise leave empty"),
-                    Triple("time_range", "string", "Optional: day, week, month or year")
+                    Triple("time_range", "string", "Optional: day, week, month or year"),
+                    Triple("site", "string", "Optional: only this website, for example github.com")
                 ), listOf("query"), this::webSearch),
+            Fn("play_store_search", "Search Android apps on the Google Play Store. Returns app names, developers, ratings and links.",
+                listOf(Triple("query", "string", "App name or kind of app")), listOf("query"), this::playSearch),
             Fn("read_page", "Open a web page and read it. Long pages are split into numbered pages; use page=2,3 to scroll.",
                 listOf(urlParam(), Triple("page", "integer", "Page number to read, starting at 1")), listOf("url"), this::readPage),
             Fn("find_in_page", "Find a word or phrase inside a web page and get the matching snippets.",

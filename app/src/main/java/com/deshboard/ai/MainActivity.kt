@@ -161,6 +161,13 @@ import com.deshboard.ai.web.Need
 import com.deshboard.ai.web.Self
 import com.deshboard.ai.web.WebTools
 import com.deshboard.ai.web.Title
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.FileProvider
+import com.deshboard.ai.web.Att
+import com.deshboard.ai.web.Atts
+import com.deshboard.ai.web.Commands
+import com.deshboard.ai.web.Mode
+import com.deshboard.ai.web.Transfers
 
 internal object Dsh {
     var dark = false
@@ -355,8 +362,17 @@ private fun DeshboardApp() {
     val messages: SnapshotStateList<Msg> = remember { mutableStateListOf() }
     var currentChatId by remember { mutableStateOf(newId()) }
     var draft by remember { mutableStateOf("") }
-    var attachName by remember { mutableStateOf<String?>(null) }
-    var attachText by remember { mutableStateOf<String?>(null) }
+    val atts: SnapshotStateList<Att> = remember { mutableStateListOf() }
+    var importing by remember { mutableStateOf(0) }
+    var mode by remember { mutableStateOf(Mode.of(store.str("mode", "MEDIUM"))) }
+    var plusOpen by remember { mutableStateOf(false) }
+    var downloadsOpen by remember { mutableStateOf(false) }
+    var viewer by remember { mutableStateOf<Pair<List<Att>, Int>?>(null) }
+    var browserUrl by remember { mutableStateOf<String?>(null) }
+    var camPath by rememberSaveable { mutableStateOf("") }
+    var downloads by remember { mutableStateOf<List<Dl>>(emptyList()) }
+    var genBefore by remember { mutableStateOf(emptySet<String>()) }
+    val homeFocus = remember { FocusRequester() }
     var generating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var genJob by remember { mutableStateOf<Job?>(null) }
@@ -418,6 +434,7 @@ private fun DeshboardApp() {
     }
     fun stopGeneration() {
         genJob?.cancel()
+        Transfers.active().filter { it.url !in genBefore }.forEach { Transfers.cancel(it.url) }
     }
     fun newChat() {
         settleOnLeave()
@@ -428,8 +445,7 @@ private fun DeshboardApp() {
             messages.clear()
         }
         draft = ""
-        attachName = null
-        attachText = null
+        atts.clear()
         chatSearchOpen = false
         chatQuery = ""
     }
@@ -441,6 +457,7 @@ private fun DeshboardApp() {
         currentChatId = chat.id
         messages.clear()
         messages.addAll(chat.msgs)
+        atts.clear()
         draft = ""
         chatSearchOpen = false
         chatQuery = ""
@@ -476,7 +493,8 @@ private fun DeshboardApp() {
     }
     /** What the model sees of an earlier reply: its text plus the links its tools found (so "download it" has a url). */
     fun historyText(m: Msg): String {
-        if (m.fromUser || m.extra.isEmpty()) return m.text
+        if (m.fromUser) return if (m.extra.isEmpty()) m.text else m.text + "\n(Attached: " + Atts.parse(m.extra).joinToString { it.name } + ")"
+        if (m.extra.isEmpty()) return m.text
         val v = Evidence.parse(m.extra)
         val links = buildString {
             v.sources.take(6).forEach { append("[").append(it.n).append("] ").append(it.title.take(60)).append(" - ").append(it.url).append('\n') }
@@ -540,58 +558,71 @@ private fun DeshboardApp() {
         }
     }
 
-    fun startGeneration(prompt: String, history: List<Msg>, resumeId: String? = null, base: String = "") {
+    fun startGeneration(prompt: String, history: List<Msg>, resumeId: String? = null, base: String = "", sent: List<Att> = emptyList()) {
         val module = activeModule() ?: return
         generating = true
         val replyId = resumeId ?: newId()
         val genChatId = currentChatId
+        genBefore = Transfers.active().map { it.url }.toSet()
+        // Files sent with this message, or (a follow-up like "isme kya likha hai") the files of the message just before.
+        val carry: List<Att> = when {
+            resumeId != null -> emptyList()
+            sent.isNotEmpty() -> sent
+            else -> history.lastOrNull { it.fromUser }?.takeIf { it.extra.isNotEmpty() && Atts.refersBack(prompt) }?.let { Atts.parse(it.extra) }.orEmpty()
+        }
+        val plain = carry.isNotEmpty()
+        val runMode = mode
+        Llm.currentMode = runMode
         if (resumeId == null) messages.add(Msg(replyId, "", false, nowMs()))
         val pairs = history.map { it.fromUser to historyText(it) }
         val key = tavilyKey
         // Tools only for a fresh question (not Continue), with a key, and never for greetings / attached files.
         val prevBlock = history.lastOrNull { !it.fromUser }?.text?.let { MakeFile.extract(it) }
-        val make = resumeId == null && MakeFile.wants(prompt, prevBlock != null)
+        val make = resumeId == null && !plain && MakeFile.wants(prompt, prevBlock != null)
         val saveNow = if (make && MakeFile.refersBack(prompt)) prevBlock else null
-        val gemma = if (resumeId == null && !make) Models.pick(prompt, history.filter { it.fromUser && it.text != prompt }.takeLast(4).map { it.text }) else null
+        val gemma = if (resumeId == null && !make && !plain) Models.pick(prompt, history.filter { it.fromUser && it.text != prompt }.takeLast(4).map { it.text }) else null
         val norm = Actions.fix(prompt)
         val prevMsg = history.lastOrNull { !it.fromUser && it.text.isNotBlank() }
         val now = java.util.Calendar.getInstance()
-        val alarm = if (resumeId == null) Actions.alarm(norm, now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE)) else null
-        val fromReply = if (resumeId == null && prevMsg != null) Actions.fromReply(norm, prevMsg.text, historyText(prevMsg)) else null
-        val app = if (resumeId == null && webOn) Actions.appToGet(norm) else null
-        val newName = if (resumeId == null && alarm == null) Actions.name(norm) else null
+        val alarm = if (resumeId == null && !plain) Actions.alarm(norm, now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE)) else null
+        val fromReply = if (resumeId == null && !plain && prevMsg != null) Actions.fromReply(norm, prevMsg.text, historyText(prevMsg)) else null
+        val app = if (resumeId == null && !plain && webOn) Actions.appToGet(norm) else null
+        val newName = if (resumeId == null && !plain && alarm == null) Actions.name(norm) else null
+        // "download cancel karo" and "play store par X search karo" / "youtube kholo" are carried out by the app itself.
+        val cancelCmd = resumeId == null && !plain && Commands.cancelDownload(prompt, downloads.isNotEmpty())
+        val siteAsk = if (resumeId == null && !plain && !cancelCmd && webOn && alarm == null && fromReply == null && gemma == null && !make) Commands.site(prompt) else null
         // The clock and "what can you do" are answered by the app from fixed text (a 2B model invents both).
-        val selfReply = if (resumeId == null && !make && gemma == null && alarm == null && fromReply == null && app != "termux" && newName == null) {
+        val selfReply = if (resumeId == null && !plain && !cancelCmd && siteAsk == null && !make && gemma == null && alarm == null && fromReply == null && app != "termux" && newName == null) {
             Self.reply(prompt, java.time.ZonedDateTime.now())
         } else null
-        val handled = alarm != null || fromReply != null || app == "termux" || newName != null || selfReply != null
+        val handled = alarm != null || fromReply != null || app == "termux" || newName != null || selfReply != null || cancelCmd || siteAsk != null
         val earlier = history.filter { it.fromUser && it.text != prompt }.takeLast(5).map { it.text }
         // "Haa" / "Karo" after an offer carries the earlier question (and needs the tools again).
         val pending = if (resumeId == null) Gate.pending(norm, prevMsg?.text, earlier) else null
         val topic = pending ?: Hub.topic(norm, earlier)
-        val useTools = !handled && gemma == null && !make && webOn && key.isNotBlank() && resumeId == null &&
+        val useTools = !handled && gemma == null && !make && !plain && webOn && key.isNotBlank() && resumeId == null &&
             (pending != null || Gate.wantsTools(prompt, prompt.startsWith("File \"")))
         // Round 12: questions whose answer changes every few months (best phone, prices, office holders, new models, live data)
         // are never answered from the model's memory: the app searches first and the model writes from the results.
-        val needKind = if (resumeId == null && !handled && gemma == null && !make && pending == null && !Gate.forbidsWeb(prompt)) Need.kind(prompt) else Need.Kind.NONE
+        val needKind = if (resumeId == null && !handled && gemma == null && !make && !plain && pending == null && !Gate.forbidsWeb(prompt)) Need.kind(prompt) else Need.Kind.NONE
         // "Image ke saath batao": the app finds pictures of what the last reply listed, so the answer is never empty.
-        val imageNames = if (resumeId == null && webOn && key.isNotBlank() && ImageRules.isFollowUp(norm)) {
+        val imageNames = if (resumeId == null && !plain && webOn && key.isNotBlank() && ImageRules.isFollowUp(norm)) {
             history.lastOrNull { !it.fromUser }?.let { ImageRules.namesFrom(it.text, Evidence.parse(it.extra).sources) }.orEmpty()
         } else emptyList()
         val ev = Evidence()
         // A direct file link plus a clear "download" is handled by the app itself, so a small model cannot pick the wrong tool.
         val lastCard = history.lastOrNull { !it.fromUser }?.extra?.takeIf { it.isNotEmpty() }?.let { Evidence.parse(it).downloads.firstOrNull()?.url }
-        val directUrl = if (webOn && resumeId == null) (Gate.directFileUrl(prompt) ?: Gate.followUpDownload(prompt, lastCard)) else null
+        val directUrl = if (webOn && resumeId == null && !plain) (Gate.directFileUrl(prompt) ?: Gate.followUpDownload(prompt, lastCard)) else null
         // "ab isko download karo" with no card to point at: find the file again from the earlier question (round-6 R6-3).
-        val lookUp = if (webOn && resumeId == null && directUrl == null && Gate.isFollowUpDownload(prompt)) {
+        val lookUp = if (webOn && resumeId == null && !plain && directUrl == null && Gate.isFollowUpDownload(prompt)) {
             Gate.downloadTopic(history.filter { it.fromUser }.map { it.text })
         } else null ?: app?.takeIf { it != "termux" && key.isNotBlank() }?.let { "$it apk" }
         // A bare download command is carried out and reported by the app: a 2B model may claim it cannot download.
         val appOnly = lookUp != null || (directUrl != null && Gate.isBareCommand(prompt))
-        val trackEv = useTools || directUrl != null || lookUp != null || imageNames.isNotEmpty()
+        val trackEv = useTools || directUrl != null || lookUp != null || imageNames.isNotEmpty() || siteAsk != null
         val needSearch = needKind != Need.Kind.NONE && useTools && directUrl == null && lookUp == null && imageNames.isEmpty()
         val tools = if (trackEv) WebTools(appCtx, key, ev, Gate.allowDownload(pending ?: prompt), earlier = earlier + (pending ?: norm)) { scope.launch { setExtra(replyId, ev.toJson()) } } else null
-        val webMissing = !make && !useTools && resumeId == null && (!webOn || key.isBlank()) && (Gate.needsWeb(prompt) || needKind != Need.Kind.NONE)
+        val webMissing = !make && !plain && !useTools && resumeId == null && (!webOn || key.isBlank()) && (Gate.needsWeb(prompt) || needKind != Need.Kind.NONE)
         val system = systemPrompt(hinglish, userName) + Self.PROMPT + Need.PROMPT + (if (useTools) webPrompt() else "") +
             (if (webMissing) " Web search is NOT available right now (it is turned off in Settings or the Tavily key is missing). " +
                 "If the user wants live or online information, say clearly that you cannot browse right now and tell them to turn on " +
@@ -637,6 +668,21 @@ private fun DeshboardApp() {
                     reveal(replyId, withContext(Dispatchers.IO) { tools.imagesFor(imageNames) })
                     return@launch
                 }
+                if (cancelCmd) {
+                    val names = withContext(Dispatchers.IO) { DownloadCenter.cancelAll(appCtx) }
+                    reveal(replyId, if (names.isEmpty()) "Abhi koi download nahi chal raha." else "Download cancel kar diya: " + names.joinToString(", "))
+                    return@launch
+                }
+                if (siteAsk != null) {
+                    if (siteAsk.query.isEmpty()) {
+                        browserUrl = siteAsk.site.home
+                        reveal(replyId, "${siteAsk.site.label} browser me khol diya.")
+                    } else if (tools != null) {
+                        statusText = "${siteAsk.site.label} par dhoondh raha hoon…"
+                        setReply(replyId, withContext(Dispatchers.IO) { tools.siteReply(siteAsk) })
+                    }
+                    return@launch
+                }
                 if (handled) {
                     if (selfReply != null) {
                         reveal(replyId, selfReply)
@@ -654,13 +700,20 @@ private fun DeshboardApp() {
                     setReply(replyId, withContext(Dispatchers.IO) { if (directUrl != null) tools.downloadReply(directUrl) else tools.lookUpReply(lookUp!!) })
                     return@launch
                 }
-                if (Llm.loadedId != module.id) {
-                    statusText = "${module.name} load ho raha hai…"
-                    Llm.load(appCtx, module, File(store.modulesDir, module.fileName))
+                val wantPics = plain && carry.any { it.frames.isNotEmpty() }
+                if (Llm.needsLoad(module.id, wantPics)) {
+                    statusText = if (wantPics) "Photo dekh sakne ke liye ${module.name} load ho raha hai…" else "${module.name} load ho raha hai…"
+                    Llm.load(appCtx, module, File(store.modulesDir, module.fileName), vision = wantPics)
                 }
                 statusText = ""
                 touchModule(module.id)
                 var effectivePrompt = if (make) prompt + MakeFile.HINT else prompt
+                var attImages = emptyList<String>()
+                if (plain) {
+                    val packed = Atts.prompt(carry, prompt, runMode.attachChars, runMode.images, Llm.visionOn)
+                    effectivePrompt = packed.first
+                    attImages = packed.second
+                }
                 if (pending != null && useTools) effectivePrompt = prompt + "\n\n(User ne haan kaha. Unka asli sawal: \"" + pending.take(300) +
                     "\". Dobara mat poochho, abhi tool chalakar poora jawab do.)"
                 if (directUrl != null && tools != null) {
@@ -686,7 +739,7 @@ private fun DeshboardApp() {
                     effectivePrompt = Need.answerPrompt(prompt, topic, found, needKind)
                 }
                 val toolList = if (directUrl != null || searchedFor) emptyList<com.google.ai.edge.litertlm.ToolProvider>() else (tools?.providers() ?: emptyList())
-                Llm.generate(pairs, effectivePrompt, system, toolList) { piece ->
+                Llm.generate(pairs, effectivePrompt, system, toolList, attImages, runMode) { piece ->
                     acc.append(piece)
                     draw()
                 }
@@ -788,33 +841,36 @@ private fun DeshboardApp() {
         if (generating) stopGeneration()
         val m = messages.firstOrNull { it.id == id && it.fromUser } ?: return
         editingId = id
+        atts.clear()
+        atts.addAll(Atts.parse(m.extra))
         draft = m.text.lines().filterNot { it.startsWith("📎 ") }.joinToString("\n").trim()
-        attachName = null
-        attachText = null
+        atts.clear()
     }
     fun cancelEdit() {
         editingId = null
         draft = ""
+        atts.clear()
+    }
+    fun noModule() {
+        dialog = Dlg.Info(
+            "Koi module nahi hai",
+            "Chat karne ke liye pehle Modules mein jaakar ek .litertlm model import karo (jaise Gemma 3 1B). Model HuggingFace ke litert-community se mil jata hai."
+        )
     }
     fun sendMessage() {
         if (generating) return
         val clean = draft.trim().replace(Regex("^(https?)://", RegexOption.IGNORE_CASE)) { it.value.lowercase() }
-        if (clean.isEmpty() && attachText == null) return
-        if (activeModule() == null) {
-            dialog = Dlg.Info(
-                "Koi module nahi hai",
-                "Chat karne ke liye pehle Modules mein jaakar ek .litertlm model import karo (jaise Gemma 3 1B). Model HuggingFace ke litert-community se mil jata hai."
-            )
+        if (importing > 0) {
+            toast("Files abhi attach ho rahi hain, ek second ruko")
             return
         }
-        val question = clean.ifEmpty { "Is file ko summarize karo." }
-        val shown = buildString {
-            attachName?.let { append("📎 ").append(it).append('\n') }
-            append(question)
+        if (clean.isEmpty() && atts.isEmpty()) return
+        if (activeModule() == null) {
+            noModule()
+            return
         }
-        val prompt = if (attachText != null) {
-            "File \"${attachName}\" ka content:\n```\n${attachText}\n```\n\n$question"
-        } else question
+        val sent = atts.toList()
+        val question = clean.ifEmpty { Atts.defaultQuestion(sent) }
         val editId = editingId
         if (editId != null) {
             val at = messages.indexOfFirst { it.id == editId }
@@ -822,12 +878,31 @@ private fun DeshboardApp() {
             editingId = null
         }
         val history = messages.toList()
-        messages.add(Msg(newId(), shown, true, nowMs()))
+        messages.add(Msg(newId(), question, true, nowMs(), Atts.toJson(sent)))
         draft = ""
-        attachName = null
-        attachText = null
+        atts.clear()
         persistChat()
-        startGeneration(prompt, history)
+        startGeneration(question, history, sent = sent)
+    }
+    /** The message box on the home dashboard: opens a fresh chat and sends from there. */
+    fun sendFromHome() {
+        if (generating) return
+        if (draft.isBlank() && atts.isEmpty()) return
+        if (importing > 0) {
+            toast("Files abhi attach ho rahi hain, ek second ruko")
+            return
+        }
+        if (activeModule() == null) {
+            noModule()
+            return
+        }
+        val d = draft
+        val keep = atts.toList()
+        newChat()
+        draft = d
+        atts.addAll(keep)
+        go(Page.Chat)
+        sendMessage()
     }
     fun regenerate() {
         if (generating) return
@@ -836,7 +911,7 @@ private fun DeshboardApp() {
         if (activeModule() == null) return
         while (messages.size - 1 > lastUser) messages.removeAt(messages.size - 1)
         val prompt = messages[lastUser].text.lines().filterNot { it.startsWith("📎 ") }.joinToString("\n").trim()
-        startGeneration(prompt, messages.take(lastUser))
+        startGeneration(prompt, messages.take(lastUser), sent = Atts.parse(messages[lastUser].extra))
     }
     fun shareChat() {
         val text = messages.joinToString("\n\n") { (if (it.fromUser) "Aap: " else "AI: ") + it.text }
@@ -969,38 +1044,108 @@ private fun DeshboardApp() {
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importModule(uri)
     }
-    val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    try {
-                        var n = "file.txt"
-                        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                if (ni >= 0) n = c.getString(ni) ?: n
-                            }
-                        }
-                        val textual = (context.contentResolver.getType(uri) ?: "").startsWith("text/") ||
-                            n.substringAfterLast('.', "").lowercase() in setOf("txt", "md", "csv", "json", "log", "kt", "py", "java", "js", "html", "xml", "yml", "yaml", "sh")
-                        if (!textual) null else {
-                            val body = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { r ->
-                                val buf = CharArray(12000)
-                                val len = r.read(buf)
-                                if (len > 0) String(buf, 0, len) else ""
-                            }
-                            n to body
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }
-                if (result == null) toast("Abhi sirf text files attach ho sakti hain") else {
-                    attachName = result.first
-                    attachText = result.second
+    fun addAtts(uris: List<Uri>, temp: Boolean = false) {
+        if (uris.isEmpty()) return
+        val room = AttachStore.MAX_FILES - atts.size - importing
+        if (room <= 0) {
+            toast("Ek baar me ${AttachStore.MAX_FILES} files tak attach ho sakti hain")
+            return
+        }
+        val take = uris.take(room)
+        if (take.size < uris.size) toast("Sirf ${take.size} files li gayi (limit ${AttachStore.MAX_FILES})")
+        importing += take.size
+        scope.launch {
+            for (u in take) {
+                try {
+                    atts.add(withContext(Dispatchers.IO) { AttachStore.import(appCtx, u) })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ToolError) {
+                    toast(e.message ?: "File attach nahi hui")
+                } catch (t: Throwable) {
+                    toast("File attach nahi hui: " + (t.message ?: t.javaClass.simpleName))
+                } finally {
+                    importing = (importing - 1).coerceAtLeast(0)
+                    if (temp) try { File(u.path ?: "").delete() } catch (_: Exception) { }
                 }
             }
         }
+    }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { addAtts(it) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = File(camPath)
+        camPath = ""
+        if (ok && f.exists() && f.length() > 0) addAtts(listOf(Uri.fromFile(f)), temp = true) else f.delete()
+    }
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
+        val f = File(camPath)
+        camPath = ""
+        if (ok && f.exists() && f.length() > 0) addAtts(listOf(Uri.fromFile(f)), temp = true) else f.delete()
+    }
+    fun startCamera(video: Boolean) {
+        try {
+            val f = AttachStore.cameraFile(appCtx, if (video) "mp4" else "jpg")
+            camPath = f.path
+            val uri = FileProvider.getUriForFile(appCtx, appCtx.packageName + ".files", f)
+            if (video) takeVideo.launch(uri) else takePhoto.launch(uri)
+        } catch (_: ActivityNotFoundException) {
+            toast("Is phone par camera app nahi mili")
+        } catch (t: Throwable) {
+            toast("Camera nahi khul paya: " + (t.message ?: t.javaClass.simpleName))
+        }
+    }
+    fun setWeb(on: Boolean) {
+        webOn = on
+        store.putBool("web", on)
+    }
+    fun setMode(m: Mode) {
+        mode = m
+        Llm.currentMode = m
+        store.putStr("mode", m.name)
+    }
+    fun removeAtt(a: Att) {
+        atts.remove(a)
+        // While a message is being edited its files still belong to that message, so they stay on disk.
+        if (editingId == null) scope.launch(Dispatchers.IO) { AttachStore.delete(appCtx, listOf(a)) }
+    }
+    fun cancelDl(d: Dl) {
+        scope.launch(Dispatchers.IO) {
+            DownloadCenter.cancel(appCtx, d)
+            downloads = DownloadCenter.list(appCtx)
+        }
+    }
+    /** The Cancel on a download card: the app's own copy loop, or Android's DownloadManager for a big file. */
+    fun cancelTransfer(url: String) {
+        if (Transfers.cancel(url)) return
+        scope.launch(Dispatchers.IO) {
+            DownloadCenter.list(appCtx).filter { DownloadCenter.matches(it, url) }.forEach { DownloadCenter.cancel(appCtx, it) }
+            downloads = DownloadCenter.list(appCtx)
+        }
+    }
+    fun downloadUrl(url: String) {
+        scope.launch {
+            AiService.begin(appCtx)
+            try {
+                val saved = withContext(Dispatchers.IO) { Downloader.save(appCtx, url) }
+                toast(if (saved.saved.startsWith(Downloader.RUNNING)) "Badi file: download shuru ho gaya (notification me dekho)" else "Download ho gaya: ${saved.name}")
+            } catch (e: CancellationException) {
+            } catch (t: Throwable) {
+                toast((t as? ToolError)?.message ?: t.message ?: "Download fail hua")
+            } finally {
+                AiService.end()
+            }
+        }
+    }
+    fun openDownloadsFolder() {
+        try {
+            context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (_: Throwable) {
+            toast("Downloads folder nahi khul paya")
+        }
+    }
+    fun askAboutPage(link: String) {
+        draft = "Ye page padho aur batao isme kya hai: $link"
+        sendFromHome()
     }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val spoken = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
@@ -1016,6 +1161,20 @@ private fun DeshboardApp() {
             micLauncher.launch(intent)
         } catch (_: ActivityNotFoundException) {
             toast("Is phone par voice input available nahi hai")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val list = withContext(Dispatchers.IO) { DownloadCenter.list(appCtx) }
+            if (list != downloads) downloads = list
+            delay(if (list.isEmpty()) 2500L else 600L)
+        }
+    }
+    LaunchedEffect(chatsLoaded) {
+        if (chatsLoaded) {
+            val used = chats.flatMap { c -> c.msgs.filter { it.fromUser && it.extra.isNotEmpty() }.flatMap { AttachStore.ids(it.extra) } }.toSet() + atts.map { it.id }
+            withContext(Dispatchers.IO) { AttachStore.prune(appCtx, used) }
         }
     }
 
@@ -1061,7 +1220,18 @@ private fun DeshboardApp() {
                         onQuickPrompt = { dialog = Dlg.Prompts },
                         onTab = { tab(it) },
                         moduleChip = moduleChip,
-                        defaultName = active?.name ?: "Modules"
+                        defaultName = active?.name ?: "Modules",
+                        bottom = {
+                            DownloadBar(downloads, ::cancelDl)
+                            Composer(
+                                draft = draft, onDraft = { draft = it }, atts = atts, importing = importing,
+                                onRemove = ::removeAtt, onOpenAtt = { i -> viewer = atts.toList() to i },
+                                webOn = webOn, onWeb = ::setWeb, mode = mode, onMode = ::setMode,
+                                generating = generating, onSend = ::sendFromHome, onStop = ::stopGeneration,
+                                onPlus = { plusOpen = true }, onMic = ::startMic, focus = homeFocus,
+                                placeholder = "Kuch bhi poochho…"
+                            )
+                        }
                     )
                     Page.Chat -> ChatScreen(
                         moduleName = active?.name ?: "Koi module nahi",
@@ -1076,8 +1246,9 @@ private fun DeshboardApp() {
                         onDraft = { draft = it },
                         messages = messages,
                         generating = generating,
-                        attachName = attachName,
-                        onClearAttach = { attachName = null; attachText = null },
+                        atts = atts, importing = importing, onRemoveAtt = ::removeAtt, onOpenAtt = { i -> viewer = atts.toList() to i },
+                        webOn = webOn, onWeb = ::setWeb, mode = mode, onMode = ::setMode, onPlus = { plusOpen = true },
+                        downloads = downloads, onCancelDl = ::cancelDl,
                         searchOpen = chatSearchOpen,
                         query = chatQuery,
                         onQuery = { chatQuery = it },
@@ -1090,14 +1261,14 @@ private fun DeshboardApp() {
                         editing = editingId != null,
                         onEdit = ::beginEdit,
                         onCancelEdit = ::cancelEdit,
-                        onAttach = { attachLauncher.launch(arrayOf("text/*", "application/json", "application/xml", "application/octet-stream")) },
+                        
                         onMic = ::startMic,
                         onNewChat = ::newChat,
                         onShare = ::shareChat,
                         onSavePrompt = ::savePromptFromDraft,
                         onDeleteChat = { dialog = Dlg.DeleteChat(currentChatId) },
                         onToast = ::toast,
-                        webActions = WebActions(::openUrl, ::startDownload, dlStates)
+                        webActions = WebActions(::openUrl, ::startDownload, dlStates, ::cancelTransfer) { l, i -> viewer = l to i }
                     )
                     Page.History -> HistoryScreen(
                         chats = chats,
@@ -1404,6 +1575,31 @@ private fun DeshboardApp() {
                 ) { Text(d.body) }
             }
 
+            if (plusOpen) PlusSheet(
+                onDismiss = { plusOpen = false },
+                onCamera = { plusOpen = false; startCamera(false) },
+                onVideo = { plusOpen = false; startCamera(true) },
+                onPhotos = { plusOpen = false; pickFiles.launch(arrayOf("image/*", "video/*")) },
+                onFiles = { plusOpen = false; pickFiles.launch(arrayOf("*/*")) },
+                webOn = webOn, onWeb = ::setWeb, mode = mode, onMode = ::setMode,
+                onBrowser = { plusOpen = false; browserUrl = "https://www.google.com/" },
+                onPlayStore = { plusOpen = false; browserUrl = "https://play.google.com/store/apps" },
+                onDownloads = { plusOpen = false; downloadsOpen = true },
+                running = downloads.size,
+                onPrompts = { plusOpen = false; dialog = Dlg.Prompts }
+            )
+            if (downloadsOpen) DownloadsSheet(downloads, ::cancelDl, ::openDownloadsFolder) { downloadsOpen = false }
+            viewer?.let { v -> AttViewer(v.first, v.second) { viewer = null } }
+            browserUrl?.let { u ->
+                Box(Modifier.fillMaxSize().background(Dsh.bg)) {
+                    BrowserScreen(
+                        start = u, downloads = downloads, onCancelDownload = ::cancelDl,
+                        onDownload = { url, _ -> downloadUrl(url) }, onExternal = ::openUrl,
+                        onAsk = { link -> browserUrl = null; askAboutPage(link) }, onClose = { browserUrl = null }
+                    )
+                }
+            }
+
             val progress = importProgress
             if (progress != null) {
                 AlertDialog(
@@ -1457,10 +1653,7 @@ private fun HomeScreen(
     onRecent: () -> Unit,
     onQuickPrompt: () -> Unit,
     onTab: (Page) -> Unit,
-    moduleChip: String,
-    defaultName: String
-) {
-    Column(Modifier.fillMaxSize()) {
+    moduleChip: String, defaultName: String, bottom: @Composable () -> Unit ) { Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime)) {
         Row(
             Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1544,13 +1737,14 @@ private fun HomeScreen(
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text("100% Private", color = Dsh.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Text("Sab kuch aapke device par. Koi data bahar nahi jaata.", color = Dsh.hint, fontSize = 12.sp, maxLines = 2)
+                        Text("Chat aur files aapke phone par rehti hain. Web search on ho to sirf search ka sawal internet par jaata hai.", color = Dsh.hint, fontSize = 12.sp, maxLines = 2)
                     }
                 }
             }
             Spacer(Modifier.height(2.dp))
         }
-        BottomNav(Page.Home, onTab)
+        bottom()
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) BottomNav(Page.Home, onTab)
     }
 }
 
@@ -1581,8 +1775,9 @@ private fun ChatScreen(
     onDraft: (String) -> Unit,
     messages: List<Msg>,
     generating: Boolean,
-    attachName: String?,
-    onClearAttach: () -> Unit,
+    atts: List<Att>, importing: Int, onRemoveAtt: (Att) -> Unit, onOpenAtt: (Int) -> Unit,
+    webOn: Boolean, onWeb: (Boolean) -> Unit, mode: Mode, onMode: (Mode) -> Unit, onPlus: () -> Unit,
+    downloads: List<Dl>, onCancelDl: (Dl) -> Unit,
     searchOpen: Boolean,
     query: String,
     onQuery: (String) -> Unit,
@@ -1595,7 +1790,6 @@ private fun ChatScreen(
     editing: Boolean,
     onEdit: (String) -> Unit,
     onCancelEdit: () -> Unit,
-    onAttach: () -> Unit,
     onMic: () -> Unit,
     onNewChat: () -> Unit,
     onShare: () -> Unit,
@@ -1776,61 +1970,13 @@ private fun ChatScreen(
                     IconButtonDsh(Icons.Filled.Close, "Cancel edit", onCancelEdit, 30, Dsh.accentText)
                 }
             }
-            if (attachName != null) {
-                Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(Dsh.softOrange)
-                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.AttachFile, null, tint = Dsh.accentText, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(attachName, color = Dsh.accentText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
-                    IconButtonDsh(Icons.Filled.Close, "Remove attachment", onClearAttach, 30, Dsh.accentText)
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
-                    .shadow(2.dp, RoundedCornerShape(24.dp)).background(Dsh.white, RoundedCornerShape(24.dp))
-                    .border(1.dp, Dsh.border, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButtonDsh(Icons.Outlined.AttachFile, "Attach file", onAttach, 38, Dsh.text)
-                Divider(color = Dsh.divider, modifier = Modifier.width(1.dp).height(34.dp))
-                Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
-                    if (draft.isEmpty()) Text("Yahan message likho...", color = Dsh.hint, fontSize = 17.sp)
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = onDraft,
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                        textStyle = TextStyle(color = Dsh.text, fontSize = 17.sp),
-                        cursorBrush = SolidColor(Dsh.orange),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        maxLines = 5
-                    )
-                }
-                IconButtonDsh(Icons.Outlined.MicNone, "Voice input", onMic, 38, Dsh.text)
-                Spacer(Modifier.width(4.dp))
-                Box(
-                    Modifier.size(50.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Dsh.button, Dsh.buttonEnd)))
-                        .focusProperties { canFocus = false }
-                        .clickable {
-                            if (generating) {
-                                onStop()
-                            } else if (draft.isNotBlank() || attachName != null) {
-                                onSend()
-                                sendTick++
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (generating) Icons.Filled.Stop else Icons.Filled.Send,
-                        if (generating) "Stop" else "Send message",
-                        tint = Color.White,
-                        modifier = Modifier.size(23.dp)
-                    )
-                }
-            }
+            DownloadBar(downloads, onCancelDl)
+            Composer(
+                draft = draft, onDraft = onDraft, atts = atts, importing = importing, onRemove = onRemoveAtt, onOpenAtt = onOpenAtt,
+                webOn = webOn, onWeb = onWeb, mode = mode, onMode = onMode, generating = generating,
+                onSend = { onSend(); sendTick++ }, onStop = onStop, onPlus = onPlus, onMic = onMic, focus = focus,
+                placeholder = "Yahan message likho..."
+            )
         }
     }
 }
@@ -2512,7 +2658,12 @@ private fun MessageItemBody(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f, fill = false)) {
-                    TextBubble(message.text, true, Modifier.widthIn(max = 300.dp).then(hold))
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val sentAtts = remember(message.extra) { Atts.parse(message.extra) }
+                            val webActs = LocalWebActions.current
+                            if (sentAtts.isNotEmpty()) SentAttachments(sentAtts) { i -> webActs.openAtt(sentAtts, i) }
+                            TextBubble(message.text, true, Modifier.widthIn(max = 300.dp).then(hold))
+                        }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu, containerColor = Dsh.card) {
                         DropdownMenuItem(
                             text = { Text("Copy", color = Dsh.text) },

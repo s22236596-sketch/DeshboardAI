@@ -102,6 +102,9 @@ import com.deshboard.ai.web.Source
 import com.deshboard.ai.web.Step
 import com.deshboard.ai.web.Urls
 import com.deshboard.ai.web.WebImage
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
+import com.deshboard.ai.web.Att
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -119,7 +122,9 @@ internal class DlState(val done: Long = 0, val total: Long = 0, val error: Strin
 internal class WebActions(
     val openUrl: (String) -> Unit,
     val download: (msgId: String, item: DownloadItem) -> Unit,
-    val states: Map<String, DlState>
+    val states: Map<String, DlState>,
+    val cancel: (String) -> Unit = {},
+    val openAtt: (List<Att>, Int) -> Unit = { _, _ -> }
 )
 
 internal val LocalWebActions = staticCompositionLocalOf { WebActions({}, { _, _ -> }, emptyMap()) }
@@ -499,6 +504,18 @@ internal fun DownloadCards(msgId: String, items: List<DownloadItem>) {
         items.forEach { d ->
             val st = actions.states[d.url]
             val saved = d.saved.isNotEmpty()
+            // A big file is handed to Android's DownloadManager; its real state is read again (running / done / failed).
+            val ctxApp = LocalContext.current.applicationContext
+            val big = if (saved && d.saved.startsWith(Downloader.RUNNING)) {
+                produceState(d.saved, d.url) {
+                    while (true) {
+                        val r = withContext(Dispatchers.IO) { DownloadCenter.result(ctxApp, d.url) }
+                        value = r
+                        if (!r.startsWith("Download chal raha hai")) break
+                        delay(2000)
+                    }
+                }.value
+            } else null
             val base = extColor(d.ext)
             val badgeBg = base.copy(alpha = if (Dsh.dark) 0.24f else 0.13f)
             val badgeFg = if (Dsh.dark) lerp(base, Color.White, 0.35f) else base
@@ -513,23 +530,33 @@ internal fun DownloadCards(msgId: String, items: List<DownloadItem>) {
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text(d.name, color = Dsh.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub = listOf(sizeText(if (saved && d.size > 0) d.size else d.size), d.from).filter { it.isNotBlank() }.joinToString("  ·  ")
-                    Text(if (saved) if (d.saved.startsWith(Downloader.RUNNING)) d.saved else "Saved: ${d.saved}" else sub, color = if (saved) Dsh.greenText else Dsh.hint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = listOf(sizeText(if (saved && d.size > 0) d.size else d.size), d.from, if (d.ext.equals("gguf", true)) "app me nahi chalega (.litertlm chahiye)" else "").filter { it.isNotBlank() }.joinToString("  ·  ")
+                    Text(if (saved) (big ?: "Saved: ${d.saved}") else sub, color = if (saved) Dsh.greenText else Dsh.hint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (st != null && st.error.isNotEmpty()) {
                         Text(st.error, color = Dsh.deleteText, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
                 when {
-                    saved -> Icon(Icons.Filled.Check, "Saved", tint = Dsh.green, modifier = Modifier.size(24.dp))
-                    st != null && st.error.isEmpty() -> Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    saved -> when {
+                        big == null || big.startsWith("Poori ho gayi") -> Icon(Icons.Filled.Check, "Saved", tint = Dsh.green, modifier = Modifier.size(24.dp))
+                        big.startsWith("Download chal raha hai") -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = Dsh.orange, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                            Box(Modifier.size(34.dp).clip(CircleShape).clickable { actions.cancel(d.url) }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Close, "Download cancel karo", tint = Dsh.deleteText, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        else -> Icon(Icons.Filled.Close, "Download nahi hua", tint = Dsh.deleteText, modifier = Modifier.size(24.dp))
+                    }
+                    st != null && st.error.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(34.dp).clip(CircleShape).clickable { actions.cancel(d.url) }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, "Download cancel karo", tint = Dsh.deleteText, modifier = Modifier.size(20.dp))
+                        }
+                        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                         if (st.total > 0) {
                             CircularProgressIndicator(progress = { (st.done.toFloat() / st.total).coerceIn(0f, 1f) }, color = Dsh.orange, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                         } else {
-                            CircularProgressIndicator(color = Dsh.orange, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
-                        }
-                    }
-                    else -> Box(
+                            CircularProgressIndicator(color = Dsh.orange, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp)) } } } else -> Box(
                         Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(if (st != null) Dsh.deleteBg else Dsh.softOrange)
                             .clickable { actions.download(msgId, d) }.padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center

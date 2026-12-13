@@ -52,11 +52,16 @@ object Downloader {
      */
     fun save(ctx: Context, url: String, http: Http = Http(), onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): DownloadItem {
         val clean = Urls.clean(url)?.let { Hub.direct(it) } ?: throw ToolError("Download link sahi nahi hai.")
-        return http.stream(clean, timeoutMs = 25_000) { meta, body ->
+        val t = Transfers.begin(clean, Urls.fileName(clean).ifBlank { Urls.host(clean) })
+        fun stopIfCancelled() { if (t.cancelled) throw ToolError(Transfers.CANCELLED) }
+        return try { http.stream(clean, timeoutMs = 25_000) { meta, body ->
+            stopIfCancelled()
             if (meta.mime == "text/html" || meta.mime == "application/xhtml+xml") {
                 throw ToolError("Ye link file nahi, ek web page hai. Page me se asli download link dhundna padega.")
             }
             val name = nameFor(meta.disposition, meta.url, meta.mime)
+            t.name = name
+            t.total = meta.length
             if (meta.length > MAX_BYTES) return@stream background(ctx, clean, name, meta.length)
             val mime = mimeFor(name, meta.mime)
             var written = 0L
@@ -64,11 +69,13 @@ object Downloader {
             var lastReport = 0L
             fun pump(out: java.io.OutputStream) {
                 while (true) {
+                    stopIfCancelled()
                     val n = body.read(buf)
                     if (n < 0) break
                     written += n
                     if (written > MAX_BYTES) throw ToolError("File ${MAX_BYTES / (1024 * 1024)} MB ki limit se badi nikli, rok diya.")
                     out.write(buf, 0, n)
+                    t.done = written
                     if (written - lastReport > 256 * 1024) {
                         lastReport = written
                         onProgress(written, meta.length)
@@ -118,6 +125,12 @@ object Downloader {
             }
             onProgress(written, written)
             DownloadItem(name, clean, ext, written, Urls.host(clean), shown)
+        } } catch (e: Exception) {
+            // A cancel can surface as a network error; report it as what it was.
+            if (t.cancelled) throw ToolError(Transfers.CANCELLED)
+            throw e
+        } finally {
+            Transfers.end(t)
         }
     }
 
