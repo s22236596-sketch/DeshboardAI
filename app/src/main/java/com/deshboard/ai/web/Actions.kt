@@ -54,7 +54,7 @@ object Actions {
     }
 
     /** The model's window was already full before it could answer ("Not enough space left in the context window"). */
-    fun isOverflow(msg: String?): Boolean = msg != null && re("""context window|not enough space left""").containsMatchIn(msg)
+    fun isOverflow(msg: String?): Boolean = msg != null && re("""context window|not enough space left|token ids are too long|maximum number of tokens""").containsMatchIn(msg)
 
     private val URL = re("""https?://(?:[^\s()<>\[\]"*`]|\([^\s()]*\))+""")
 

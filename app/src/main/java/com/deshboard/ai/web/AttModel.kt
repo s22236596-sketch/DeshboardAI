@@ -94,12 +94,52 @@ object Atts {
         return out
     }
 
+    private val SECTION = Regex("\n--- (.+?) ---\n")
+
+    /** (files listed in the zip text, the list was cut short). */
+    private fun zipInfo(text: String): Pair<Int, Boolean> {
+        val head = SECTION.find(text)?.let { text.substring(0, it.range.first) } ?: text
+        val lines = head.lines().filter { it.startsWith("- ") }
+        return lines.count { it != "- ..." } to lines.any { it == "- ..." }
+    }
+
+    /** True when the model is given only a part of this file. */
+    fun partial(a: Att, each: Int): Boolean {
+        if (a.text.isBlank()) return false
+        return when (a.kind) {
+            AttKind.ZIP -> {
+                val (files, more) = zipInfo(a.text)
+                val read = SECTION.findAll(DocText.fitZip(a.text, each)).count()
+                files > read || more || a.text.length > each
+            }
+            AttKind.TEXT -> a.text.length > each || a.size > a.text.length + 1500
+            else -> a.text.length > each
+        }
+    }
+
+    /** One line under the answer telling what was NOT read (round 15: a "project audit" after reading a single report). */
+    fun coverage(list: List<Att>, budget: Int): String? {
+        val withText = list.filter { it.text.isNotBlank() }
+        if (withText.isEmpty()) return null
+        val each = budget / withText.size.coerceAtLeast(1)
+        val parts = withText.filter { partial(it, each) }.map { a ->
+            if (a.kind == AttKind.ZIP) {
+                val files = zipInfo(a.text).first
+                val read = SECTION.findAll(DocText.fitZip(a.text, each)).count()
+                "${a.name}: zip me $files files thi, unme se sirf $read ka shuruaati text padha"
+            } else "${a.name}: sirf pehle ${minOf(each, a.text.length)} akshar padhe (file ${size(a.size)} ki hai)"
+        }
+        if (parts.isEmpty()) return null
+        return "ℹ️ Poori file nahi padhi: " + parts.joinToString("; ") + ". Poore audit ke liye files ek-ek karke bhejo."
+    }
+
     /** The text the model gets, and the picture files that go with it. [canSee] = the loaded model reads pictures. */
     fun prompt(list: List<Att>, question: String, budget: Int, maxImages: Int, canSee: Boolean): Pair<String, List<String>> {
         if (list.isEmpty()) return question to emptyList()
         val picked = if (canSee) pickImages(list, maxImages) else emptyList()
         val withText = list.count { it.text.isNotBlank() }.coerceAtLeast(1)
         val each = budget / withText
+        var cut = false
         val s = StringBuilder("User ne ye files attach ki hain:\n")
         list.forEachIndexed { i, a ->
             val sent = picked.count { it.first.id == a.id }
@@ -115,7 +155,20 @@ object Atts {
                 a.kind == AttKind.IMAGE -> s.append(" - neeche image me")
                 a.text.isBlank() -> s.append(" - is file ka andar ka content padha nahi ja sakta; sirf naam aur size pata hai")
             }
-            if (a.text.isNotBlank()) s.append("\n```\n").append(a.text.take(each)).append("\n```")
+            if (a.text.isNotBlank()) {
+                val shown = if (a.kind == AttKind.ZIP) DocText.fitZip(a.text, each) else a.text.take(each)
+                s.append("\n```\n").append(shown).append("\n```")
+                if (partial(a, each)) {
+                    s.append("\n(Is file ka sirf shuruaati hissa diya gaya hai, poori file nahi.)")
+                    cut = true
+                }
+                LogDecode.decode(a.text)?.let { s.append("\nApp ne is record ko pehle se decode kiya hai (ye sahi matlab hai, ise hi use karo):\n").append(it) }
+            } else if (a.frames.isEmpty()) cut = true
+        }
+        if (cut) {
+            s.append("\n\nZaroori: files poori nahi hain, sirf shuruaati hissa diya gaya hai. Jawab ki pehli line me saaf batao ki tumne kya padha. ")
+                .append("Jo hissa dikha nahi, uske baare me bug ya kharabi ka andaaza mat likho; bug sirf wahi batao jo upar ke text me sach me dikhta hai ")
+                .append("(function ya line ke naam ke saath). Agar kuch bug nahi dikha to wahi kaho.")
         }
         s.append("\n\nUser ka sawal: ").append(question)
         return s.toString() to picked.map { it.second }

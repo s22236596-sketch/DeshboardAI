@@ -608,3 +608,15 @@ Test me ek galti mili aur theek hui: "PUBG dekho playstore pe" ka query "pubg de
 4. Koi bhi search ke baad "Ye kya hai" aur "jo link diye uski baat kya hai" -> pichle jawab ke baare me jawab, naya search nahi (status me "dhoondh raha hoon" nahi dikhna chahiye)
 5. "kya kar sakte ho" -> list me Play Store, browser, attachments, cancel
 6. Normal download ("vlc download karo", "python pdf download karo") ab bhi chalte hain
+
+## Round 15 (13 Dec) - Pokemon / crash log / project audit chat (0.6.2, versionCode 23)
+Detail aur wajah: PLAN_v0.6.2.md. Naye: web/Budget.kt, web/LogDecode.kt; badle: Llm (ctxTokens, fit, retry), Need (COUNT), Follow (clarify), Polish (deflects), DocText (fitZip), AttModel (coverage), MainActivity.
+Test (Termux): 140 unit tests pass, 5 skip (network), 0 fail; Round15Test.kt. Build OK (build_062.log). Phone par abhi test nahi (adb offline).
+
+### Phone par test karna baaki (0.6.2)
+1. "Pokemon ke kitne session hai" -> search hota hai, seasons ka jawab aata hai (sawal wapas nahi)
+2. Uske baad "Anime ke bade me" -> Pokemon anime ke baare me jawab
+3. Crash log file attach karke "Crash log me kya hai samjhao" -> app ka jawab: LOW_MEMORY / CRASH ka sahi matlab
+4. Bada zip (project) attach karke "audit karo" -> jawab ke neeche "Poori file nahi padhi: ..." aur jawab me andaaza nahi
+5. Bahut saari photos / bada PDF ek saath -> "11527 >= 4096" wala raw error nahi aana chahiye (ya to jawab, ya saaf message)
+6. Jawab ab "Shahnawaz," se shuru nahi hone chahiye

@@ -36,6 +36,26 @@ object Follow {
             "to saaf bolo. Koi naya link ya fact mat banao.)"
     }
 
+    private val PRONOUN = setOf("mere", "mera", "meri", "tere", "tera", "teri", "uske", "iske", "unke", "inke", "aapke", "aapka", "tumhare", "tumhara", "kiske", "hamare", "sabke")
+    private val CLAR = Regex(
+        """^(?:(?:aur|to|toh|ab|are|arre|matlab)\s+)*(\p{L}+)\s+(?:ke|ka|ki)\s+(?:bade|bare|baare|baray|liye|lie)(?:\s+(?:me|mein))?$""", I
+    )
+    private val QWORD = Regex("""\b(kya|kaun|kon|kab|kitne|kitni|kaise|kyu|kyun|kahan|kaunsa|how|what|which|when|who)\b|\?""", I)
+
+    /**
+     * Round 15: "Pokemon ke kitne session hai" then "Anime ke bade me". The second message only says which kind of Pokemon;
+     * alone it is answered with a question back. Joined to the question before it, it can be searched.
+     */
+    fun clarify(text: String, earlier: List<String>): String? {
+        val t = Actions.fix(text).trim().trimEnd('.', '!', '?', '।')
+        if ("://" in t || WORD.findAll(t).count() > 7) return null
+        val noun = CLAR.find(t)?.groupValues?.get(1) ?: return null
+        if (noun.lowercase() in PRONOUN) return null
+        val prev = earlier.lastOrNull { e -> WORD.findAll(e).count() >= 3 && CLAR.find(Actions.fix(e).trim().trimEnd('.', '!', '?', '।')) == null } ?: return null
+        if (!QWORD.containsMatchIn(prev)) return null
+        return if (prev.contains(noun, ignoreCase = true)) prev else "$prev ${noun.lowercase()}"
+    }
+
     private val URL = Regex("""https?://\S+""", I)
     private val CITE = Regex("""\[\d{1,2}]""")
 

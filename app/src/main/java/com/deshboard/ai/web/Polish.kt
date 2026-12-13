@@ -31,7 +31,17 @@ object Polish {
     )
 
     /** The model asked for permission or only promised, instead of doing the job. */
-    fun stalls(text: String): Boolean = ASKS.containsMatchIn(text) || (text.length < 250 && PROMISE.containsMatchIn(text.trim()))
+    fun stalls(text: String): Boolean = ASKS.containsMatchIn(text) || (text.length < 250 && PROMISE.containsMatchIn(text.trim())) || deflects(text)
+
+    private val DEFLECT = Regex(
+        "(\\b(aapko|aap ko|tumhe|tum ko)\\b[^.!?\\n]{0,50}\\b(check|dekh\\w*|search|dhoond\\w*|dhundh\\w*)\\b[^.!?\\n]{0,25}\\b(padega|padegi|hoga|hogi)\\b|" +
+            "\\bkya (aap|tum) (kisi|kis) (khaas|specific|particular)\\b)",
+        RegexOption.IGNORE_CASE
+    )
+    private val HOW_TO_STEP = Regex("\\b(settings?|menu|option|button|app me|phone me|screen)\\b", RegexOption.IGNORE_CASE)
+
+    /** Round 15: "yeh toh aapko game mein check karna padega ... Kya aap kisi specific game ke baare mein pooch rahe ho?" instead of an answer. */
+    fun deflects(text: String): Boolean = !text.contains("```") && DEFLECT.containsMatchIn(text.take(300)) && !HOW_TO_STEP.containsMatchIn(text.take(300))
 
     private val CANT_WEB = Regex(
         "((search|internet|browse)[^.!?\\n]*\\b(nahi|nahin|nhi) (kar (sakt|paa?t|paung)|sakt)|\\bI (can(no|')t|am (not able|unable) to) (directly )?(browse|search|access the internet))",

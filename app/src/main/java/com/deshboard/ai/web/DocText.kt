@@ -68,7 +68,7 @@ object DocText {
                     val b = head.toByteArray()
                     if (looksText(b) && b.isNotEmpty()) {
                         val room = budget - bodies.length
-                        bodies.append("\n--- ").append(e.name).append(" ---\n").append(String(b, Charsets.UTF_8).take(minOf(room, budget / 2)))
+                        bodies.append("\n--- ").append(e.name).append(" ---\n").append(String(b, Charsets.UTF_8).take(minOf(room, maxOf(budget / 6, 1500))))
                     }
                 }
             }
@@ -76,6 +76,30 @@ object DocText {
         val list = "ZIP me " + (if (cut) "$count+" else count.toString()) + " entries. Files:\n" +
             names.joinToString("\n") { "- $it" } + (if (count > names.size) "\n- ..." else "")
         return (list.take(budget / 2) + bodies).take(budget)
+    }
+
+    private val SECTION = Regex("\n--- (.+?) ---\n")
+
+    /**
+     * Round 15: the zip text was cut from the front, so the first file ate the whole budget and the model "audited" a project
+     * after reading one report. Here every file in the text gets an equal first part.
+     */
+    fun fitZip(text: String, budget: Int): String {
+        val heads = SECTION.findAll(text).toList()
+        if (heads.isEmpty()) return text.take(budget)
+        val list = text.substring(0, heads[0].range.first).take(budget / 4)
+        val bodies = heads.mapIndexed { i, m ->
+            m.groupValues[1] to text.substring(m.range.last + 1, if (i + 1 < heads.size) heads[i + 1].range.first else text.length)
+        }
+        val room = budget - list.length
+        val k = (room / 400).coerceIn(1, bodies.size)
+        val per = (room / k - 50).coerceAtLeast(100)
+        val sb = StringBuilder(list)
+        bodies.take(k).forEach { (n, b) ->
+            sb.append("\n--- ").append(n).append(" ---\n").append(b.take(per))
+            if (b.length > per) sb.append("\n[...baaki kata]")
+        }
+        return sb.toString().take(budget)
     }
 
     private fun xmlText(xml: String): String = xml

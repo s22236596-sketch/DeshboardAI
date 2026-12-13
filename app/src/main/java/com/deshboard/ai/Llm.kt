@@ -15,6 +15,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.google.ai.edge.litertlm.ToolProvider
 import com.deshboard.ai.web.Actions
+import com.deshboard.ai.web.Budget
 import com.deshboard.ai.web.Mode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,11 @@ object Llm {
         false
     }
 
+    /** Tokens the loaded engine really accepts: the size it was started with, or 4096 when that start failed. */
+    @Volatile var ctxTokens: Int = 4096
+    /** Set when the last prompt had to be cut to fit the window; the app tells the user. */
+    @Volatile var lastCut: String? = null
+
     suspend fun load(ctx: Context, module: ModuleInfo, file: File, vision: Boolean = false) {
         if (!file.exists()) throw IllegalStateException("Model file nahi mili: ${file.name}")
         val gpu = withContext(Dispatchers.IO) { gpuOnly(file) }
@@ -85,7 +91,9 @@ object Llm {
                 val want = if (file.length() > 3_000_000_000L) 5120 else 6144
                 val seeing = if (vision && module.id !in noVision) try { start(want, true) } catch (t: Exception) { null } else null
                 if (vision && seeing == null) noVision.add(module.id)
-                engine = seeing ?: try { start(want, false) } catch (t: Exception) { start(null, false) }
+                var sized = true
+                engine = seeing ?: try { start(want, false) } catch (t: Exception) { sized = false; start(null, false) }
+                ctxTokens = if (seeing != null || sized) want else 4096
                 visionOn = seeing != null
               }
             }
@@ -119,7 +127,8 @@ object Llm {
         visionOn = false
     }
 
-    private fun clean(history: List<Pair<Boolean, String>>, mode: Mode): List<Pair<Boolean, String>> {
+    private fun clean(history: List<Pair<Boolean, String>>, mode: Mode, maxChars: Int = mode.historyChars): List<Pair<Boolean, String>> {
+        if (maxChars <= 0) return emptyList()
         val out = ArrayList<Pair<Boolean, String>>()
         for (p in history.takeLast(mode.historyTurns)) {
             if (p.second.isBlank() || p.second.startsWith("⚠️")) continue
@@ -134,7 +143,7 @@ object Llm {
         // Small context window: keep only the newest turns, long ones cut short.
         var used = 0
         return out.asReversed().map { it.first to it.second.take(mode.perTurnChars) }
-            .takeWhile { used += it.second.length; used <= mode.historyChars }.asReversed().dropWhile { !it.first }
+            .takeWhile { used += it.second.length; used <= minOf(mode.historyChars, maxChars) }.asReversed().dropWhile { !it.first }
     }
 
     /** Streams reply pieces to [onToken] on the main thread. Cancel the calling coroutine to stop. */
@@ -151,7 +160,25 @@ object Llm {
         val e = engine ?: throw IllegalStateException("Module load nahi hai")
         withContext(Dispatchers.Default) {
             var emitted = false
-            suspend fun attempt(past: List<Pair<Boolean, String>>, think: Boolean) {
+            // Round 15: count the window before sending. What does not fit is cut here, never sent ("11527 >= 4096").
+            lastCut = null
+            val sysTok = Budget.tokens((system + mode.prompt).length)
+            val seeing = images.isNotEmpty() && visionOn
+            var pics = if (seeing) images else emptyList()
+            var text = prompt
+            val avail = ctxTokens - Budget.OUT_RESERVE - Budget.OVERHEAD - sysTok - (if (tools.isNotEmpty()) 350 else 0)
+            if (Budget.tokens(text.length) + pics.size * Budget.IMAGE_TOKENS > avail) {
+                // Pictures give way first (keep one), then the text.
+                while (pics.size > 1 && Budget.tokens(text.length) + pics.size * Budget.IMAGE_TOKENS > avail) pics = pics.dropLast(1)
+                val textRoom = avail - pics.size * Budget.IMAGE_TOKENS
+                if (Budget.tokens(text.length) > textRoom) {
+                    text = Budget.trimPrompt(text, (textRoom * Budget.CHARS_PER_TOKEN).toInt().coerceAtLeast(400))
+                }
+                lastCut = "Ye sandesh / files model ki memory (${ctxTokens} token) se bade the, isliye kuch hissa kaat kar padha gaya."
+            }
+            val histRoom = avail - Budget.tokens(text.length) - pics.size * Budget.IMAGE_TOKENS
+            val histChars = if (histRoom < 150) 0 else (histRoom * Budget.CHARS_PER_TOKEN).toInt()
+            suspend fun attempt(past: List<Pair<Boolean, String>>, think: Boolean, say: String = text, shown: List<String> = pics) {
                 val initial = past.map { (user, text) ->
                     if (user) Message.user(text) else Message.model(text)
                 }
@@ -166,9 +193,9 @@ object Llm {
                 )
                 e.createConversation(config).use { conversation ->
                     try {
-                        val reply = if (images.isNotEmpty() && visionOn) {
-                            conversation.sendMessageAsync(Contents.of(images.map { Content.ImageFile(it) } + Content.Text(prompt)))
-                        } else conversation.sendMessageAsync(prompt)
+                        val reply = if (shown.isNotEmpty() && visionOn) {
+                            conversation.sendMessageAsync(Contents.of(shown.map { Content.ImageFile(it) } + Content.Text(say)))
+                        } else conversation.sendMessageAsync(say)
                         reply.collect { message ->
                             val piece = message.toString()
                             // Thinking arrives on its own channel, so these pieces are empty.
@@ -183,15 +210,25 @@ object Llm {
                 }
             }
             try {
-                attempt(clean(history, mode), mode.thinking)
+                attempt(clean(history, mode, histChars), mode.thinking)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Exception) {
                 if (emitted) throw t
-                // The window was full before the answer began: try once more without the old turns instead of showing an error.
-                // Some models have no thinking mode: answer them without it.
-                if (Actions.isOverflow(t.message)) attempt(emptyList(), false)
-                else if (mode.thinking) attempt(clean(history, mode), false)
+                // The window was full before the answer began: try once more without the old turns, then with half the text and
+                // no pictures, instead of showing an error. Some models have no thinking mode: answer them without it.
+                if (Actions.isOverflow(t.message)) {
+                    try {
+                        attempt(emptyList(), false)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t2: Exception) {
+                        if (emitted || !Actions.isOverflow(t2.message)) throw t2
+                        lastCut = "Ye sandesh / files model ki memory se bade the, isliye sirf aadha hissa padha gaya."
+                        attempt(emptyList(), false, Budget.trimPrompt(text, maxOf(400, text.length / 2)), emptyList())
+                    }
+                }
+                else if (mode.thinking) attempt(clean(history, mode, histChars), false)
                 else throw t
             }
         }

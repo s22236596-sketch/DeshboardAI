@@ -166,7 +166,9 @@ import androidx.core.content.FileProvider
 import com.deshboard.ai.web.Att
 import com.deshboard.ai.web.Atts
 import com.deshboard.ai.web.Commands
+import com.deshboard.ai.web.Budget
 import com.deshboard.ai.web.Follow
+import com.deshboard.ai.web.LogDecode
 import com.deshboard.ai.web.Rights
 import com.deshboard.ai.web.Mode
 import com.deshboard.ai.web.Transfers
@@ -246,7 +248,7 @@ private fun moduleIcon(name: String): Int {
 }
 
 private fun systemPrompt(hinglish: Boolean, name: String = ""): String =
-    baseSystemPrompt(hinglish) + (if (name.isNotBlank() && name != "User") " The user's name is $name." else "")
+    baseSystemPrompt(hinglish) + (if (name.isNotBlank() && name != "User") " The user's name is $name. Use it only in a greeting, never at the start of every reply." else "")
 
 private fun baseSystemPrompt(hinglish: Boolean): String =
     if (hinglish) {
@@ -593,6 +595,8 @@ private fun DeshboardApp() {
         // "download cancel karo" and "play store par X search karo" / "youtube kholo" are carried out by the app itself.
         val cancelCmd = resumeId == null && !plain && Commands.cancelDownload(prompt, downloads.isNotEmpty())
         val siteAsk = if (resumeId == null && !plain && !cancelCmd && webOn && alarm == null && fromReply == null && gemma == null && !make) Commands.site(prompt) else null
+        // Round 15: the app's own "why did I close" record is decoded by the app (the model read reason=3 / 4 wrongly).
+        val logReply = if (plain && resumeId == null) LogDecode.answer(carry, prompt) else null
         // Round 14: copyrighted episodes / movies and cracked or mod files are not looked for; the app says so and points to legal places.
         val rights = if (resumeId == null && !plain && !cancelCmd && siteAsk == null && !make && gemma == null && alarm == null && fromReply == null && app != "termux" && newName == null) Rights.check(norm) else null
         // The clock and "what can you do" are answered by the app from fixed text (a 2B model invents both).
@@ -603,14 +607,16 @@ private fun DeshboardApp() {
         val earlier = history.filter { it.fromUser && it.text != prompt }.takeLast(5).map { it.text }
         // "Haa" / "Karo" after an offer carries the earlier question (and needs the tools again).
         val pending = if (resumeId == null) Gate.pending(norm, prevMsg?.text, earlier) else null
-        val topic = pending ?: Hub.topic(norm, earlier)
+        // Round 15: "Anime ke bade me" after "Pokemon ke kitne session hai" is the same question, now with its missing word.
+        val clar = if (resumeId == null && !plain && pending == null) Follow.clarify(norm, earlier) else null
+        val topic = pending ?: clar ?: Hub.topic(norm, earlier)
         // Round 14: "jo link diye uski baat kya hai" / "ye kya hai" is about the reply just given: no new search, answer from that reply.
         val aboutPrev = resumeId == null && !plain && !handled && gemma == null && !make && pending == null && prevMsg != null && Follow.aboutPrevious(norm, true)
         val useTools = !handled && !aboutPrev && gemma == null && !make && !plain && webOn && key.isNotBlank() && resumeId == null &&
             (pending != null || Gate.wantsTools(prompt, prompt.startsWith("File \"")))
         // Round 12: questions whose answer changes every few months (best phone, prices, office holders, new models, live data)
         // are never answered from the model's memory: the app searches first and the model writes from the results.
-        val needKind = if (resumeId == null && !handled && !aboutPrev && gemma == null && !make && !plain && pending == null && !Gate.forbidsWeb(prompt)) Need.kind(prompt) else Need.Kind.NONE
+        val needKind = if (resumeId == null && !handled && !aboutPrev && gemma == null && !make && !plain && pending == null && !Gate.forbidsWeb(prompt)) Need.kind(clar ?: prompt) else Need.Kind.NONE
         // "Image ke saath batao": the app finds pictures of what the last reply listed, so the answer is never empty.
         val imageNames = if (resumeId == null && !plain && webOn && key.isNotBlank() && ImageRules.isFollowUp(norm)) {
             history.lastOrNull { !it.fromUser }?.let { ImageRules.namesFrom(it.text, Evidence.parse(it.extra).sources) }.orEmpty()
@@ -689,6 +695,10 @@ private fun DeshboardApp() {
                     }
                     return@launch
                 }
+                if (logReply != null) {
+                    reveal(replyId, logReply)
+                    return@launch
+                }
                 if (rights != null) {
                     reveal(replyId, Rights.reply(rights))
                     return@launch
@@ -720,8 +730,11 @@ private fun DeshboardApp() {
                 var effectivePrompt = if (make) prompt + MakeFile.HINT else prompt
                 if (aboutPrev && prevMsg != null) effectivePrompt = Follow.prompt(prompt, prevMsg.text, Evidence.parse(prevMsg.extra).sources)
                 var attImages = emptyList<String>()
+                var attBudget = 0
                 if (plain) {
-                    val packed = Atts.prompt(carry, prompt, runMode.attachChars, runMode.images, Llm.visionOn)
+                    val fit = Budget.forAttachments(Llm.ctxTokens, system.length, pairs.sumOf { it.second.length }, prompt.length, runMode.attachChars, runMode.images, runMode.historyChars)
+                    attBudget = fit.chars
+                    val packed = Atts.prompt(carry, prompt, fit.chars, fit.images, Llm.visionOn)
                     effectivePrompt = packed.first
                     attImages = packed.second
                 }
@@ -742,7 +755,7 @@ private fun DeshboardApp() {
                 if (needSearch && tools != null) {
                     // The app decides to search; the model only writes the answer from the results.
                     statusText = "Internet par dhoondh raha hoon…"
-                    val q = Need.searchQuery(needKind, prompt, java.time.LocalDate.now())
+                    val q = Need.searchQuery(needKind, clar ?: prompt, java.time.LocalDate.now())
                     val found = withContext(Dispatchers.IO) { runCatching { tools.runForTest("web_search", org.json.JSONObject().put("query", q)) }.getOrElse { "Error: " + it.message } }
                     statusText = ""
                     searchedFor = true
@@ -813,6 +826,8 @@ private fun DeshboardApp() {
                     if (searchedFor && searchFailed) answer += Need.NOTE_FAILED
                     else if (!searchedFor && !ev.ranTools() && !aboutPrev && (needKind != Need.Kind.NONE || memoryDraft) && !Gate.forbidsWeb(prompt)) answer += Need.NOTE
                 }
+                if (plain && attBudget > 0) Atts.coverage(carry, attBudget)?.let { answer += "\n\n" + it }
+                Llm.lastCut?.let { answer += "\n\n⚠️ " + it }
                 if (make) MakeFile.extract(answer, prompt)?.let { b -> answer += "\n\n" + withContext(Dispatchers.IO) { Downloader.saveReply(appCtx, prompt, b) } }
                 setReply(replyId, answer.ifBlank {
                     if (Evidence.parse(ev.toJson()).images.isNotEmpty()) "Ye rahi images:"
@@ -826,7 +841,9 @@ private fun DeshboardApp() {
                     setReply(replyId, shown())
                     toast("Continue nahi ho paya: " + (t.message ?: t.javaClass.simpleName))
                 } else if (Actions.isOverflow(t.message)) {
-                    setReply(replyId, "⚠️ Is chat me itna text ho gaya ki model ki memory (context) bhar gayi. Naya chat shuru karo ya chhota sawal pucho.")
+                    val n = Budget.overflowNumbers(t.message)
+                    setReply(replyId, "⚠️ Ye sandesh / files model ki memory se bade hain" + (n?.let { " (${it.first} token, limit ${it.second})" } ?: "") +
+                        ". Chhoti file ya kam photos / pages bhejo, ya naya chat shuru karo.")
                 } else {
                     setReply(replyId, "⚠️ Error: " + (t.message ?: t.javaClass.simpleName))
                 }

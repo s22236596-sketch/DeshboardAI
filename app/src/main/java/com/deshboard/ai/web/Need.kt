@@ -51,6 +51,8 @@ object Need {
             "ryzen|snapdragon|dimensity|exynos|ps|xbox|gpt|chatgpt|gemini|claude|llama|qwen|gemma|deepseek|mistral|grok|android|ios)" +
             "\\s*-?\\s*[a-z]{0,3}\\s*\\d{1,4}", I
     )
+    /** "Pokemon ke kitne seasons / sessions hai": a count that grows with every new season, so it is searched. */
+    private val COUNT = Regex("""\b(kitne|kitni|how many)\s+(?:\w+\s+){0,2}?(seasons?|sessions?|episodes?|parts?|chapters?|volumes?|movies?|films?|games?|series|books?|novels?)\b""", I)
     private val HOWTO = words("kaise|kese|how to|how do|error|fix|install\\w*|setup|steps|code|script|command|syntax|tutorial|seekhna|sikhna|learn")
     private val STRONG = Regex("\\b(latest|newest|naya|nayi|naye|upcoming|launch\\w*|release\\w*|trending|recent\\w*|20(?:2[5-9])|this year|is saal)\\b", I)
     private val WEAK = words("new|abhi|aaj|today|now|kal|yesterday|current\\w*")
@@ -69,6 +71,7 @@ object Need {
             sup && (cat || money) -> Kind.RECOMMEND
             money && !HOWTO.containsMatchIn(t) -> Kind.MONEY
             HARDWARE.containsMatchIn(t) && !HOWTO.containsMatchIn(t) -> Kind.MODEL
+            COUNT.containsMatchIn(t) && !HOWTO.containsMatchIn(t) -> Kind.RECENT
             STRONG.containsMatchIn(t) -> Kind.RECENT
             WEAK.containsMatchIn(t) && cat -> Kind.RECENT
             else -> Kind.NONE
@@ -93,7 +96,7 @@ object Need {
 
     private val FILLER = (
         "dekho dekhna mujhe mera meri mere hume hamein ek koi jo har chiz chize cheez cheezein me mein se ko ka ki ke hai hain ho hu hun " +
-            "tha the thi aur ya par lekin kya kaun kaunsa kaunsi kaunse konsa konsi konse kyu kyun kaise kab kahan batao bata batana btao " +
+            "kitne kitni tha the thi aur ya par lekin kya kaun kaunsa kaunsi kaunse konsa konsi konse kyu kyun kaise kab kahan batao bata batana btao " +
             "bataiye do de dena dedo karo kar kr kro karna chahiye chahie chaiye please pls plz yaar bhai bro sir dundo dhundo dhoondo " +
             "dhoondh search find show dikhao dikha suggest sabse sabhi sab bahut thoda zara na naa nahi to toh bhi hi wala wali wale wo " +
             "woh ye yeh iska iski uska uski is us in un abhi ab aaj usme isme pura puri the a an is are of for on and or my i you your " +
@@ -117,7 +120,10 @@ object Need {
     /** A short search query from a chatty Hinglish message: "40k me achha phone" -> "best phone under 40000 India 2026". */
     fun query(text: String, today: LocalDate): String {
         var budget: String? = null
-        val body = NUM.replace(text.lowercase()) { m ->
+        val count = COUNT.containsMatchIn(text)
+        // "session" is how "season" is often typed.
+        val src = if (count) text.replace(Regex("\\bsessions?\\b", I), "seasons") else text
+        val body = NUM.replace(src.lowercase()) { m ->
             val unit = m.groupValues[2].ifEmpty { null }
             val v = expand(m.groupValues[1], unit)
             val year = unit == null && v.length == 4 && (v.startsWith("19") || v.startsWith("20"))
@@ -136,7 +142,7 @@ object Need {
         if (b != null) out.add("under $b")
         val rupee = Regex("(₹|\\brs\\b|\\binr\\b|\\brupa\\w*|\\brupee\\w*|\\bindia\\w*)", I).containsMatchIn(text)
         if ((b != null || rupee) && out.none { it.equals("india", true) || it.equals("indian", true) }) out.add("India")
-        return withYear(out.joinToString(" "), today)
+        return withYear((if (count) "how many " else "") + out.joinToString(" "), today)
     }
 
     /** Recommendation / new-model searches get the year, or the engine returns the most linked page from 2022. */
